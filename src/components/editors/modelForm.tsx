@@ -69,6 +69,7 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
             setConnections(model.connections);
         } else if (model.url && model.method) {
             setConnections([{
+                uid: crypto.randomUUID(),
                 url: model.url,
                 method: model.method,
                 credentials: model.credentials

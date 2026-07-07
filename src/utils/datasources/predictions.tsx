@@ -1,5 +1,5 @@
 import { PreprocessCodeDefault } from "../default";
-import { ConnectionType, IData, IDataCollection, IDataPred, IFormat, IInterval, IModel, IModelConnection, IResult, IScaler, IntervalTypeEnum, PostChangeIDataPred } from "../types"
+import { ConnectionType, IData, IDataCollection, IDataPred, IFormat, IInterval, IModel, IModelConnection, IResult, IResultByConnection, IScaler, IntervalTypeEnum } from "../types"
 //import * as dfd from "danfojs"
 import { idDefault, idNew, varEachInput, varEachInputEnd, varEachTag, varEachTagEnd, varInput, varTag, variableOutput } from "../constants"
 import vm from 'vm'
@@ -37,52 +37,123 @@ const predictData = async (model: IModel, dataCollection: IDataCollection, signa
 
 export const prepareAndPredictResults = async (model: IModel, results: IResult[], signal?: AbortSignal) => {
     log.info("[prepareAndPredictResults] Starting full prepare + predict pipeline");
-    const res = await prepareToPredict(model, results)
+    const res = await prepareToPredict(model, results, signal)
     log.debug("[prepareAndPredictResults] Prepared data:", res);
-    const finalResults = await predictResults(model, res.newData, res.newResults, signal)
+    const finalResults = await predictResults(model, res, signal)
     log.info("[prepareAndPredictResults] Pipeline completed successfully");
     return finalResults
 }
 
-export const predictResults = async (model: IModel, data: IDataPred[], results: IResult[], signal?: AbortSignal) => {
+export const predictResults = async (model: IModel, results: IResult[], signal?: AbortSignal) => {
     log.info("[predictResults] Sending prediction request to model endpoint");
     checkAbort(signal)
-    const predictions: number[][] = await sendRequest(model, data, signal)
+    
+    const predictions: Record<string, number[]> = await sendRequest(model, results, signal);
     console.log("predictions:", predictions);
     checkAbort(signal)
     log.info("[predictResults] Predictions received successfully");
+
     let res: IResult[] = []
     for (let idx = 0; idx < results.length; idx++) {
-        res.push({ ...results[idx], result: predictions.map((p: number[], i: number) => ({ modelId: model.connections?.[i]?.name || `model_${i + 1}`, result: p[idx] })) })
+        const currentResult = results[idx];
+        
+        // Mapeamos sobre el array 'result' que ya construimos en el prepare
+        // para inyectarle el valor de la predicción sin destruir processedData.
+        const updatedConnections = currentResult.result.map((connResult) => {
+            return {
+                ...connResult, 
+                // Buscamos el array de esta conexión y sacamos el valor correspondiente a esta fila (idx)
+                result: predictions[connResult.connectionId]?.[idx] 
+            };
+        });
+
+        res.push({ 
+            ...currentResult, 
+            result: updatedConnections 
+        });
     }
+
     console.log("final results:", res);
     return res
 }
 
-export const prepareToPredict = async (model: IModel, results: IResult[], signal?: AbortSignal): Promise<PostChangeIDataPred> => {
+
+
+export const prepareToPredict = async (model: IModel, results: IResult[], signal?: AbortSignal): Promise<IResult[]> => {
     log.info("[prepareToPredict] Preparing data for prediction");
-    let dataToPredict: IDataPred[] = []
+
+    if (!model.connections || model.connections.length === 0) {
+        // Si no hay 'connections', comprobamos si tiene los datos deprecados
+        if (model.url && model.method) {
+            // Transformamos los datos antiguos en la primera conexión del array
+            model.connections = [{
+                uid: crypto.randomUUID(),
+                url: model.url,
+                method: model.method,
+                credentials: model.credentials // Si no tiene, será undefined, lo cual es correcto
+            }];
+            
+            // Opcional: Un log para avisar de que este modelo necesita ser migrado en la base de datos
+            log.warn(`[prepareToPredict] Model ${model.id} is using deprecated connection properties. Mapped to 'connections' array.`);
+        } else {
+            // Si no tiene ni 'connections' ni datos antiguos, lanzamos el error
+            const errorMsg = `[prepareToPredict] Model ${model.id} is missing connections. At least one connection is required.`;
+            log.error(errorMsg);
+            throw new Error("At least one connection is required");
+        }
+    }
+
     for (const [i, r] of results.entries()) {
         log.debug(`[prepareToPredict] Processing result index ${i}`);
         //log.debug(`[prepareToPredict] Original data snapshot:`, deepCopy(r.data));
         await pulse();
         checkAbort(signal)
-        let finalData: IDataPred = deepCopy(r.data)
-        if (model.preprocess) {
-            log.debug("[prepareToPredict] Applying preprocess script");
-            finalData = await applyPreprocess(model.preprocess, finalData)
-            //log.debug("[prepareToPredict] Data after preprocess:", deepCopy(finalData));
+
+        const baseData: IDataPred = r.data;
+        let newResultByConnection: IResultByConnection[] = [];
+
+        const needsGlobalPreprocess = model.connections.some(c => !c.preprocess);
+        let globalPreprocessedData: IDataPred | null = null;
+
+        if (needsGlobalPreprocess && model.preprocess) {
+            log.debug("[prepareToPredict] Calculating global preprocess");
+            globalPreprocessedData = await applyPreprocess(model.preprocess, deepCopy(baseData));
         }
-        if (model.scaler) {
-            log.debug("[prepareToPredict] Applying scaler transformation");
-            finalData = await applyScaler(model.scaler, finalData)
-            //log.debug("[prepareToPredict] Data after scaling:", deepCopy(finalData));
+
+        for (const conn of model.connections) {
+            let currentData: IDataPred;
+
+            // --- FASE 1: PREPROCESS ---
+            if (conn.preprocess) {
+                log.debug(`[prepareToPredict] Applying specific preprocess for connection ${conn.uid}`);
+                currentData = await applyPreprocess(conn.preprocess, deepCopy(baseData));
+            } else {
+                log.debug(`[prepareToPredict] Using global preprocess for connection ${conn.uid}`);
+                currentData = globalPreprocessedData ? deepCopy(globalPreprocessedData) : deepCopy(baseData);
+            }
+
+            // --- FASE 2: SCALER ---
+            if (conn.scaler) {
+                log.debug(`[prepareToPredict] Applying specific scaler for connection ${conn.uid}`);
+                currentData = await applyScaler(conn.scaler, currentData);
+            } else if (model.scaler) {
+                log.debug(`[prepareToPredict] Applying global scaler for connection ${conn.uid}`);
+                currentData = await applyScaler(model.scaler, currentData);
+            }
+
+            // Inicializamos el objeto para esta conexión. El campo 'result' se llenará en la fase de predicción.
+            newResultByConnection.push({
+                connectionId: conn.uid,
+                connectionName: conn.name,
+                processedData: currentData
+            });
         }
-        dataToPredict.push(finalData)
-        results[i] = { ...r, processedData: finalData }
+
+        results[i] = { ...r, result: newResultByConnection };
     }
+
     log.info("[prepareToPredict] Data preparation complete");
-    return { newData: dataToPredict, newResults: results }
+    return results;
 }
 
 
@@ -112,7 +183,7 @@ const calculatePercentage = (percent: number, total: number) => {
 
 export const getListValuesFromNew = (newValue: number, mean: number, rawValues: number[]): number[] => {
     if (rawValues.length === 0) return [];
-    
+
     if (mean === 0) {
         // Opción A: Repartir el nuevo valor equitativamente entre todos los elementos
         const equalWeightValue = newValue / rawValues.length;
@@ -478,10 +549,10 @@ export const applyPreprocess = async (code: string, data: IDataPred, signal?: Ab
 /* -------------------------------------------------- */
 
 const executeConnectionRequest = async (
-    conn: IModelConnection, 
-    body: string, 
-    format: IFormat | undefined, 
-    index: number, 
+    conn: IModelConnection,
+    body: string,
+    format: IFormat | undefined,
+    index: number,
     signal?: AbortSignal
 ) => {
     let myHeaders = new Headers();
@@ -495,7 +566,7 @@ const executeConnectionRequest = async (
     } else {
         if (conn.credentials && conn.credentials.username && conn.credentials.password) {
             myHeaders.append(
-                'Authorization', 
+                'Authorization',
                 'Basic ' + Buffer.from(conn.credentials.username + ":" + conn.credentials.password).toString('base64')
             );
         }
@@ -509,10 +580,10 @@ const executeConnectionRequest = async (
     };
 
     log.info(`[sendRequest][Conn ${index}] Sending HTTP request to model:`, targetUrl);
-    
+
     try {
         const response = await fetch(targetUrl, requestOptions);
-        
+
         if (response.ok) {
             log.info(`[sendRequest][Conn ${index}] Response received successfully`);
             const text: string = await response.text();
@@ -536,26 +607,35 @@ const executeConnectionRequest = async (
     }
 }
 
-export const sendRequest = async (model: IModel, data: IDataPred[], signal?: AbortSignal): Promise<number[][]> => {
-    const body = await addFormatInput(data, model.isListValues, model.isTransposeList, model.format);
-    console.log(body);
-
-    const connections = model.connections && model.connections.length > 0 
-        ? model.connections 
-        : [{ 
-            url: model.url, 
-            method: model.method, 
-            credentials: model.credentials, 
+export const sendRequest = async (model: IModel, results: IResult[], signal?: AbortSignal): Promise<Record<string, number[]>> => {
+    
+    // Si el modelo no tiene conexiones, las extraemos de la estructura del primer result
+    const connections = model.connections && model.connections.length > 0
+        ? model.connections
+        : (results[0]?.result || []).map(r => ({
+            uid: r.connectionId,
+            url: model.url,
+            method: model.method,
+            credentials: model.credentials,
             type: ConnectionType.Insecure
-          }];
+        }));
 
-    // 3. Mapeamos las conexiones delegando el trabajo sucio al otro método
-    const requestPromises = connections.map((conn, index) => 
-        executeConnectionRequest(conn, body, model.format, index, signal)
-    );
+    const predictionsByConnection: Record<string, number[]> = {};
 
-    // 4. Esperamos a que todas las promesas se resuelvan
-    return await Promise.all(requestPromises);
+    const requestPromises = connections.map(async (conn, index) => {
+        
+        const dataForConn: IDataPred[] = results.map(r => {
+            const connRes = r.result.find(rc => rc.connectionId === conn.uid);
+            return connRes?.processedData as IDataPred;
+        });
+        
+        const body = await addFormatInput(dataForConn, model.isListValues, model.isTransposeList, model.format);
+        predictionsByConnection[conn.uid] = await executeConnectionRequest(conn, body, model.format, index, signal) as number[];
+    });
+
+    await Promise.all(requestPromises);
+
+    return predictionsByConnection;
 }
 
 /*

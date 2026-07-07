@@ -54,7 +54,7 @@ export const dataToCSV = (collection: IDataCollection, isMultiModel: boolean) =>
         // Función auxiliar para procesar DEFAULT_VALUE y NEW_VALUE
         const processBaseResult = (resultObj: IResult | undefined, idLabel: string, baseData: any) => {
             if (resultObj?.result && resultObj.result.length > 0) {
-                return resultObj.result.map(m => createRow(idLabel, m.modelId, m.result, baseData));
+                return resultObj.result.map(m => createRow(idLabel, m.connectionName || m.connectionId, m.result, baseData));
             }
             return [createRow(idLabel, "", "", baseData)]; // Fallback
         };
@@ -85,7 +85,7 @@ export const dataToCSV = (collection: IDataCollection, isMultiModel: boolean) =>
 
                 if (r.result && r.result.length > 0) {
                     r.result.forEach(m => {
-                        others.push(createRow(id, m.modelId, m.result, rowData));
+                        others.push(createRow(id, m.connectionName || m.connectionId, m.result, rowData));
                     });
                 } else {
                     others.push(createRow(id, "", "", rowData));

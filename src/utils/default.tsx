@@ -35,6 +35,7 @@ export const ExtraCalcDefault: IExtraCalc = {
 }
 
 export const ModelConnectionDefault = {
+    uid: crypto.randomUUID(),
     url: "",
     method: Method.POST
 }

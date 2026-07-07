@@ -106,16 +106,17 @@ export interface IData {
   set_percentage?: boolean
 }
 
-export interface IResultByModel {
-  modelId: string,
+export interface IResultByConnection {
+  connectionId: string,
+  connectionName?: string,
   result?: number | string,
+  processedData?: IDataPred
 }
 
 export interface IResult {
   id: string,
   data: IDataPred,
-  processedData?: IDataPred,
-  result: IResultByModel[],
+  result: IResultByConnection[],
   correspondsWith?: Record<string, number>
 }
 
@@ -134,12 +135,15 @@ export const enum ConnectionType {
 }
 
 export interface IModelConnection {
+  uid: string;
   type?: ConnectionType;
   datasourceUid?: string;
   name?: string,
   url: string,
   method: Method,
-  credentials?: ICredentials
+  credentials?: ICredentials,
+  preprocess?: string,
+  scaler?: IScaler
 }
 
 export interface IModel {
@@ -212,11 +216,6 @@ export interface IExtraCalc {
   //calc?: Calc, // DEPRECATED
   //calcValue?: string, // DEPRECATED
   
-}
-
-export interface PostChangeIDataPred {
-  newData: IDataPred[], 
-  newResults: IResult[]
 }
 
 export class ConclusionRes {

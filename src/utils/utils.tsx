@@ -210,6 +210,7 @@ export const getConnections = (model: IModel): IModel => {
   if (normalizedModel.url && normalizedModel.method) {
     normalizedModel.connections = [
       {
+        uid: crypto.randomUUID(),
         url: normalizedModel.url,
         method: normalizedModel.method,
         credentials: normalizedModel.credentials,

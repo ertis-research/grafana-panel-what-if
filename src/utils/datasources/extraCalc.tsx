@@ -1,14 +1,15 @@
-import { Calc, ConclusionRes, ExtraCalcFormat, IDataCollection, IDataPred, IECTagIter, IExtraCalc, IModel, IResult, ITag, PostChangeIDataPred, TypeDynamicField, WhenApplyEnum } from "utils/types"
+import { Calc, ConclusionRes, ExtraCalcFormat, IDataCollection, IDataPred, IECTagIter, IExtraCalc, IModel, IModelConnection, IResult, ITag, TypeDynamicField, WhenApplyEnum } from "utils/types"
 import { getListValuesFromNew, newDataToObject, predictResults, prepareAndPredictResults, prepareToPredict } from "./predictions"
 import vm from 'vm'
 import { checkAbort, dateToString, deepCopy, getMean } from "utils/utils"
 import { dateTime, DateTime } from "@grafana/data"
+import log from "utils/logger"
 
 const pulse = () => new Promise(resolve => setTimeout(resolve, 0));
 
 const replaceVariables = (extraCalc: IExtraCalc, col: IDataCollection, text: string, data: IDataPred, dyn?: string[], lastResult?: number | string, iter?: number): string => {
 
-    //console.log("data", JSON.stringify(data))
+    console.log("replaceVariables", text, "data", JSON.stringify(data), "dyn", dyn, "lastResult", lastResult, "iter", iter, "extraCalc", JSON.stringify(extraCalc))
     // $out
     if (lastResult !== undefined) text = text.replace(/\$out/g, lastResult.toString())
 
@@ -71,7 +72,7 @@ const replaceVariables = (extraCalc: IExtraCalc, col: IDataCollection, text: str
     //console.log("iter", iter)
     if (iter !== undefined) text = text.replace(/\$iter/g, iter.toString())
 
-    //console.log("res replace", text)
+    console.log("res replace", text)
     if (/\$\[|\$dyn|\$out|\$date|\$iter/.test(text)) {
         throw new Error(`Unresolved variables remain in text: ${text}`)
     }
@@ -116,9 +117,8 @@ const applyFormatToRes = (res: string, format: ExtraCalcFormat, selectedDate?: D
     return res
 }
 
-const createRequests = (iniRes: IResult, num: number, calcValues: Record<string, number>, tags: IECTagIter[], data: IDataPred, idNumber: number, isProcessed = false): PostChangeIDataPred => {
+const createRequests = (iniRes: IResult, num: number, calcValues: Record<string, number>, tags: IECTagIter[], data: IDataPred, idNumber: number, conn: IModelConnection, isProcessed = false): IResult[] => {
     let res: IResult[] = []
-    let allData: IDataPred[] = []
     for (let i = 0; i < num; i++) {
         let newResult: IResult = deepCopy(iniRes)
         newResult.id = newResult.id + "_" + (idNumber + i)
@@ -140,25 +140,35 @@ const createRequests = (iniRes: IResult, num: number, calcValues: Record<string,
         }
 
         const copyData = { ...data }
-        allData.push(copyData)
         if (isProcessed) {
-            newResult.processedData = { ...copyData }
+            newResult.result = [{
+                connectionId: conn.uid,
+                connectionName: conn.name,
+                processedData: copyData
+            }]
         } else {
-            newResult.data = { ...copyData }
+            newResult.result = [{
+                connectionId: conn.uid,
+                connectionName: conn.name
+            }]
         }
+        
+        newResult.data = { ...copyData }
 
         res.push(newResult)
     }
-    return { newData: allData, newResults: res }
+    return res
 }
 
-const check = async (r: IResult, extraCalc: IExtraCalc, col: IDataCollection, isAfter: boolean, dyn?: string[], iter?: number, signal?: AbortSignal) => {
-    if (r.result) {
+const check = async (r: IResult, connId: string, extraCalc: IExtraCalc, col: IDataCollection, isAfter: boolean, dyn?: string[], iter?: number, signal?: AbortSignal) => {
+    const connRes = r.result.find(c => c.connectionId === connId);
+    
+    if (connRes && connRes.result !== undefined) {
         let condition = ""
-        if (isAfter && r.processedData) {
-            condition = replaceVariables(extraCalc, col, extraCalc.until, r.processedData, dyn, r.result[0]?.result, iter)
+        if (isAfter && connRes.processedData) {
+            condition = replaceVariables(extraCalc, col, extraCalc.until, connRes.processedData, dyn, connRes.result, iter)
         } else {
-            condition = replaceVariables(extraCalc, col, extraCalc.until, r.data, dyn, r.result[0]?.result, iter)
+            condition = replaceVariables(extraCalc, col, extraCalc.until, r.data, dyn, connRes.result, iter)
         }
         return await executeString(condition, signal)
     }
@@ -179,12 +189,31 @@ const check = async (r: IResult, extraCalc: IExtraCalc, col: IDataCollection, is
  */
 export const extraCalcCollection = async (model: IModel, extraCalc: IExtraCalc, col: IDataCollection, dyn?: string[], signal?: AbortSignal): Promise<IDataCollection> => {
 
+    if (!model.connections || model.connections.length === 0) {
+            // Si no hay 'connections', comprobamos si tiene los datos deprecados
+            if (model.url && model.method) {
+                // Transformamos los datos antiguos en la primera conexión del array
+                model.connections = [{
+                    uid: crypto.randomUUID(),
+                    url: model.url,
+                    method: model.method,
+                    credentials: model.credentials // Si no tiene, será undefined, lo cual es correcto
+                }];
+                log.warn(`[prepareToPredict] Model ${model.id} is using deprecated connection properties. Mapped to 'connections' array.`);
+            } else {
+                // Si no tiene ni 'connections' ni datos antiguos, lanzamos el error
+                const errorMsg = `[prepareToPredict] Model ${model.id} is missing connections. At least one connection is required.`;
+                log.error(errorMsg);
+                throw new Error("At least one connection is required");
+            }
+        }
+    
+    const conn = model.connections[0] // Assuming a single connection for simplicity; adjust as needed for multiple connections.
+
     // Only proceed if the model contains all tags referenced by this extra calculation.
     const missingTags = extraCalc.tagsIter.map((t: IECTagIter) => t.tag).filter((tagId: string) => !model.tags.some((t: ITag) => t.id === tagId))
-
     if (missingTags.length > 0) {
         // The model does not contain the required tag — mark the result as an error.
-        //col.conclusionExtraCalc = new ConclusionRes("ERROR", `Missing tags in model: ${missingTags.join(", ")}`)
         throw new Error(`Missing tags in model: ${missingTags.join(", ")}`)
     } else {
         let res: IResult[] = []
@@ -201,7 +230,10 @@ export const extraCalcCollection = async (model: IModel, extraCalc: IExtraCalc, 
         const iniResult: IResult = {
             id: "extraCalc",
             data: { ...data },
-            result:[],
+            result:[{
+                connectionId: conn.uid,
+                connectionName: conn.name
+            }],
             correspondsWith: Object.fromEntries(
                 tagsIter.filter((t: IECTagIter) => t.showPlot === undefined || t.showPlot).map((t: IECTagIter) => [t.tag, getMean(data[t.tag])])
             )
@@ -215,13 +247,20 @@ export const extraCalcCollection = async (model: IModel, extraCalc: IExtraCalc, 
             // "After preprocessing" mode: preprocess the seed result first, then compute
             // the calc value using the preprocessed data, and build subsequent requests from it.
             const prep = await prepareToPredict(model, [iniResult])
+            console.log("AQUIIIIIIIIIIIIIIIIIIIIIIIIIII prep", prep)
             checkAbort(signal)
+            
+            const prepConnRes = prep[0].result.find(c => c.connectionId === conn.uid)
+            if(prepConnRes?.processedData === undefined) {
+                throw new Error("Processed data is undefined after preprocessing")
+            }
+
             for (let i = 0; i < tagsIter.length; i++) {
                 const ti = tagsIter[i]
-                calcValues[ti.tag] = await executeString(replaceVariables(extraCalc, col, ti.calcValue, prep.newData[0], dyn, undefined, 0))
+                calcValues[ti.tag] = await executeString(replaceVariables(extraCalc, col, ti.calcValue, prepConnRes.processedData, dyn, undefined, 0))
             }
-            const requests = createRequests(iniResult, (extraCalc.numRequests - 1), calcValues, tagsIter, prep.newData[0], 1, true)
-            results = await predictResults(model, [...prep.newData, ...requests.newData], [...prep.newResults, ...requests.newResults], signal)
+            const requests = createRequests(iniResult, (extraCalc.numRequests - 1), calcValues, tagsIter, prepConnRes.processedData, 1, conn, true)
+            results = await predictResults(model, [...prep, ...requests], signal)
         } else {
             // "Before preprocessing" mode: compute the calc value directly from raw data,
             // then create requests and run preprocessing + prediction in a single pass.
@@ -229,7 +268,7 @@ export const extraCalcCollection = async (model: IModel, extraCalc: IExtraCalc, 
                 const ti = tagsIter[i]
                 calcValues[ti.tag] = await executeString(replaceVariables(extraCalc, col, ti.calcValue, data, dyn, undefined, 0))
             }
-            results = [iniResult, ...createRequests(iniResult, (extraCalc.numRequests - 1), calcValues, tagsIter, data, 1).newResults]
+            results = [iniResult, ...createRequests(iniResult, (extraCalc.numRequests - 1), calcValues, tagsIter, data, 1, conn)]
             results = await prepareAndPredictResults(model, results, signal)
         }
 
@@ -239,14 +278,14 @@ export const extraCalcCollection = async (model: IModel, extraCalc: IExtraCalc, 
         let idxFin = -1;
         for (let i = 0; i < results.length; i++) {
             checkAbort(signal)
-            if (await check(results[i], extraCalc, col, isAfter, dyn, i)) {
+            if (await check(results[i], conn.uid, extraCalc, col, isAfter, dyn, i)) {
                 idxFin = i;
                 break;
             }
         }
 
         // Step 5: If no result satisfies the condition, keep generating and checking new batches
-        // iteratively until one does. Each iteration extends from the last predicted data point.
+        // iteratively until one does. Each iteration extends from the last predicted data point.    
         while (idxFin < 0) {
             await pulse()
             checkAbort(signal)
@@ -259,17 +298,16 @@ export const extraCalcCollection = async (model: IModel, extraCalc: IExtraCalc, 
             console.log("idxFin", idxFin)
 
             const lastRes = results[results.length - 1]
+            const lastConnRes = lastRes.result.find(c => c.connectionId === conn.uid)
+
             res.push(...results);
 
             // Generate the next batch of requests, starting from the last predicted state.
-            if (isAfter && lastRes.processedData) {
-                data = lastRes.processedData
-                results = [...createRequests(iniResult, extraCalc.numRequests, calcValues, tagsIter, data, res.length).newResults]
-                const requests = createRequests(iniResult, extraCalc.numRequests, calcValues, tagsIter, data, res.length, true)
-                results = await predictResults(model, [...requests.newData], [...requests.newResults], signal)
+            if (isAfter && lastConnRes?.processedData) {
+                const requests = createRequests(iniResult, extraCalc.numRequests, calcValues, tagsIter, lastConnRes.processedData, res.length, conn, true)
+                results = await predictResults(model, [...requests], signal)
             } else {
-                data = lastRes.data
-                results = [...createRequests(iniResult, extraCalc.numRequests, calcValues, tagsIter, data, res.length).newResults]
+                results = [...createRequests(iniResult, extraCalc.numRequests, calcValues, tagsIter, lastRes.data, res.length, conn)]
                 results = await prepareAndPredictResults(model, results, signal)
             }
 
@@ -277,7 +315,7 @@ export const extraCalcCollection = async (model: IModel, extraCalc: IExtraCalc, 
             idxFin = -1;
             for (let i = 0; i < results.length; i++) {
                 checkAbort(signal)
-                if (await check(results[i], extraCalc, col, isAfter, dyn, (res.length + i))) {
+                if (await check(results[i], conn.uid,extraCalc, col, isAfter, dyn, (res.length + i))) {
                     idxFin = i;
                     break;
                 }
@@ -295,8 +333,9 @@ export const extraCalcCollection = async (model: IModel, extraCalc: IExtraCalc, 
         // Step 7: Compute the final output value from the last result using the configured formula,
         // apply the specified format, and optionally compute a subtitle.
         const finalResult = res[res.length - 1]
-        console.log("finalResult", finalResult)
-        const finalDataPred = (isAfter && finalResult.processedData && finalResult.result) ? finalResult.processedData : finalResult.data
+        const finalConnRes = finalResult.result.find(c => c.connectionId === conn.uid)
+        const finalDataPred = (isAfter && finalConnRes?.processedData && finalConnRes?.result !== undefined) ? finalConnRes.processedData : finalResult.data
+
         let processedRes = await executeString(replaceVariables(extraCalc, col, extraCalc.resValue, finalDataPred, dyn, finalResult.result[0].result, res.length - 1))
         processedRes = applyFormatToRes(processedRes, extraCalc.resFormat, col.dateTime)
         let subtitleRes = (extraCalc.resSubtitle) ? await executeString(replaceVariables(extraCalc, col, extraCalc.resSubtitle, finalDataPred, dyn, finalResult.result[0]?.result, res.length - 1)) : ''

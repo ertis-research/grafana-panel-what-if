@@ -1,7 +1,7 @@
 import { Button, DatePickerWithInput, HorizontalGroup, IconButton, InlineLabel, Input, Modal, Pagination, useTheme2, VerticalGroup } from '@grafana/ui'
 import React, { Fragment, useContext, useEffect, useRef, useState } from 'react'
 import { Context, dateTimeLocalToString, getMean, round, dateToString } from 'utils/utils'
-import { IData, IDataCollection, IModel, IntervalTypeEnum, IResult, ITag, IDynamicField, TypeDynamicField, IExtraCalc, IResultByModel } from 'utils/types'
+import { IData, IDataCollection, IModel, IntervalTypeEnum, IResult, ITag, IDynamicField, TypeDynamicField, IExtraCalc, IResultByConnection } from 'utils/types'
 import { idDefault, idNew, Steps } from 'utils/constants'
 import { predictCollection } from 'utils/datasources/predictions'
 import Plot from 'react-plotly.js'
@@ -103,8 +103,11 @@ export const PredictModel: React.FC<Props> = ({ model, collections, updateCollec
                     setCurrentPage(1)
 
                     const defaultRes = res.results?.find(r => r.id === idDefault);
+                    const newRes = res.results?.find(r => r.id === idNew);
                     if (defaultRes && defaultRes.result.length > 1) {
-                        setActiveModels(defaultRes.result.map(m => m.modelId || ''));
+                        setActiveModels(defaultRes.result.map(m => m.connectionId || ''));
+                    } else if (newRes && newRes.result.length > 1) {
+                        setActiveModels(newRes.result.map(m => m.connectionId || ''));
                     } else {
                         setActiveModels([]);
                     }
@@ -284,13 +287,14 @@ export const PredictModel: React.FC<Props> = ({ model, collections, updateCollec
             if (r.result === undefined || !r.correspondsWith) return
 
             // CHANGED: Iterate over all models in the result array instead of just index 0
-            r.result.forEach((resItem: IResultByModel) => {
+            r.result.forEach((resItem: IResultByConnection) => {
                 if (resItem.result === 'ERROR' || typeof resItem.result !== 'number') return;
 
-                const modelName = resItem.modelId || 'Default';
+                const modelName = resItem.connectionName || 'Default';
+                const modelId = resItem.connectionId;
 
                 // CHANGED: Skip this model if it has been deselected in the table
-                if (activeModels.length > 0 && !activeModels.includes(modelName)) return;
+                if (activeModels.length > 0 && !activeModels.includes(modelId)) return;
                 if (r.correspondsWith === undefined) return;
                 Object.entries(r.correspondsWith).forEach(([tag, intervalValue]: [string, number]) => {
                     if (r.data[tag] === undefined) return
@@ -426,17 +430,17 @@ export const PredictModel: React.FC<Props> = ({ model, collections, updateCollec
             <div className={`result-card result-card-multiple ${className}`} style={{ backgroundColor: theme.colors.background.secondary, ...extraStyles }}>
                 <p className="result-title-multiple" style={{ color: theme.colors.text.secondary }}>{title}</p>
                 <div className="result-list-container">
-                    {data.result.map((item: IResultByModel, index: number) => {
+                    {data.result.map((item: IResultByConnection, index: number) => {
                         const displayValue = typeof item.result === 'number' ? setDecimals(item.result) : (item.result !== undefined ? item.result : 'ERROR');
                         return (
-                            <div key={item.modelId || index}>
+                            <div key={item.connectionId || index}>
                                 {index > 0 && (
                                     <div className="result-list-separator" style={{ backgroundColor: theme.colors.text.secondary }} />
                                 )}
 
                                 <div className="result-list-row">
                                     <span className="result-list-model-name" style={{ color: theme.colors.text.primary }}>
-                                        {item.modelId}
+                                        {item.connectionName}
                                     </span>
 
                                     <span className="result-list-model-value" style={{ color: theme.colors.text.primary }}>
@@ -605,18 +609,19 @@ export const PredictModel: React.FC<Props> = ({ model, collections, updateCollec
                                 </tr>
                             </thead>
                             <tbody>
-                                {defaultData?.result.map((defItem: IResultByModel, idx: number) => {
-                                    const newItem = newData?.result.find(n => n.modelId === defItem.modelId) || newData?.result[idx];
-                                    const modelName = defItem.modelId || `Model ${idx + 1}`;
-                                    const isChecked = activeModels.includes(modelName);
-
+                                {(defaultData?.result || newData?.result || []).map((baseItem: IResultByConnection, idx: number) => {
+                                    const defItem = defaultData?.result.find(d => d.connectionId === baseItem.connectionId) || defaultData?.result[idx];
+                                    const newItem = newData?.result.find(n => n.connectionId === baseItem.connectionId) || newData?.result[idx];
+                                    
+                                    const modelName = baseItem.connectionName || `Model ${idx + 1}`;
+                                    const isChecked = activeModels.includes(baseItem.connectionId);
+                                    
                                     return (
-                                        <tr key={modelName}>
-                                            {/* CHANGED: Extracted CSS for truncation and compactness */}
+                                        <tr key={baseItem.connectionId}>
                                             <td className="multi-model-name-cell" style={{ borderBottom: `1px solid ${theme.colors.border.weak}` }}>
                                                 <label className="multi-model-label">
                                                     {hasPlot && (
-                                                        <input type="checkbox" checked={isChecked} onChange={() => toggleModel(modelName)} />
+                                                        <input type="checkbox" checked={isChecked} onChange={() => toggleModel(baseItem.connectionId)} />
                                                     )}
                                                     <span className="multi-model-text" title={modelName} style={{ color: theme.colors.text.primary, cursor: hasPlot ? 'pointer' : 'default' }}>
                                                         {modelName}
@@ -624,7 +629,7 @@ export const PredictModel: React.FC<Props> = ({ model, collections, updateCollec
                                                 </label>
                                             </td>
                                             <td style={{ color: theme.colors.text.primary, borderBottom: `1px solid ${theme.colors.border.weak}` }}>
-                                                {typeof defItem.result === 'number' ? setDecimals(defItem.result) : (defItem.result ?? 'ERROR')}
+                                                {defItem ? (typeof defItem.result === 'number' ? setDecimals(defItem.result) : (defItem.result ?? 'ERROR')) : '-'}
                                             </td>
                                             <td style={{ color: theme.colors.text.primary, borderBottom: `1px solid ${theme.colors.border.weak}` }}>
                                                 {newItem ? (typeof newItem.result === 'number' ? setDecimals(newItem.result) : (newItem.result ?? 'ERROR')) : '-'}
