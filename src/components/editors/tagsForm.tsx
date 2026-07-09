@@ -31,6 +31,12 @@ export const TagsForm = ({ currentTags, setCurrentTags, disabled = false }: Prop
         setCurrentTags(updatedTags)
     }
 
+    const handleOnChangeVisible = (idx: number) => {
+        const updatedTags: any[] = [...currentTags]
+        updatedTags[idx].visible = (updatedTags[idx].visible === undefined) ? false : !updatedTags[idx].visible
+        setCurrentTags(updatedTags)
+    }
+
     const handleOnClickAddTag = () => {
         const updated = [...currentTags, Object.assign({}, TagDefault)]
         setCurrentTags(updated)
@@ -49,22 +55,27 @@ export const TagsForm = ({ currentTags, setCurrentTags, disabled = false }: Prop
                         <b style={{ width: '20px', height: '30px', display: 'flex', alignItems: 'center' }}>{idx + 1}</b>
                         <div className='verticalDiv' style={{ width: '100%' }}>
                             <InlineFieldRow style={{ width: '100%' }}>
-                                <InlineField label="ID" labelWidth={10} required disabled={disabled}>
-                                    <Input name='id' value={tag.id} width={20} required disabled={disabled} onChange={(e: ChangeEvent<HTMLInputElement>) => handleOnChangeTag(e, idx)} />
+                                <InlineField label="ID" labelWidth={10} grow required disabled={disabled}>
+                                    <Input name='id' value={tag.id} required disabled={disabled} onChange={(e: ChangeEvent<HTMLInputElement>) => handleOnChangeTag(e, idx)} />
                                 </InlineField>
-                                <InlineField label="Read only" labelWidth={10} disabled={disabled}>
-                                    <InlineSwitch disabled={disabled} value={tag.readOnly} onChange={() => handleOnChangeReadOnly(idx)} />
-                                </InlineField>
-                                <InlineField label="Category" labelWidth={10} grow disabled={disabled}>
-                                    <Input name='category' value={tag.category} disabled={disabled} onChange={(e: ChangeEvent<HTMLInputElement>) => handleOnChangeTag(e, idx)} />
+                                <InlineField label="Category" labelWidth={10} disabled={disabled}>
+                                    <Input name='category' value={tag.category} disabled={disabled} width={20} onChange={(e: ChangeEvent<HTMLInputElement>) => handleOnChangeTag(e, idx)} />
                                 </InlineField>
                             </InlineFieldRow>
-                            <InlineFieldRow style={{ width: '100%', marginBottom: '10px' }}>
+                            <InlineFieldRow style={{ width: '100%' }}>
+                                <InlineField label="Description" labelWidth={10} grow disabled={disabled}>
+                                    <Input name='description' value={tag.description} disabled={disabled} onChange={(e: ChangeEvent<HTMLInputElement>) => handleOnChangeTag(e, idx)} />
+                                </InlineField>
                                 <InlineField label="Priority" labelWidth={10} disabled={disabled}>
                                     <Input name='priority' value={tag.priority} type='number' width={20} disabled={disabled} onChange={(e: ChangeEvent<HTMLInputElement>) => handleOnChangeTag(e, idx)} />
                                 </InlineField>
-                                <InlineField label="Description" labelWidth={10} grow disabled={disabled}>
-                                    <Input name='description' value={tag.description} disabled={disabled} onChange={(e: ChangeEvent<HTMLInputElement>) => handleOnChangeTag(e, idx)} />
+                            </InlineFieldRow>
+                            <InlineFieldRow style={{ width: '100%', marginBottom: '10px' }}>
+                            <InlineField label="Read only" labelWidth={10} disabled={disabled}>
+                                    <InlineSwitch disabled={disabled} value={tag.readOnly} onChange={() => handleOnChangeReadOnly(idx)} />
+                                </InlineField>
+                                <InlineField label="Visible" labelWidth={10} disabled={disabled}>
+                                    <InlineSwitch disabled={disabled} value={tag.visible === undefined ? true : tag.visible} onChange={() => handleOnChangeVisible(idx)} />
                                 </InlineField>
                             </InlineFieldRow>
                         </div>

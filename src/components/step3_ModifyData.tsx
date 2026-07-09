@@ -92,12 +92,14 @@ export const ModifyData: React.FC<Props> = ({ model, collections, deleteCollecti
     }
 
     const updateFilteredTags = () => {
+        const visibleTags = tags.filter(t => t.visible !== false)
+        
         if (searchInputValue) {
-            setFilteredTags(tags.filter(t => !searchInputValue
+            setFilteredTags(visibleTags.filter(t => !searchInputValue
                 || t.id.toLowerCase().includes(searchInputValue.toLowerCase())
                 || t.description && t.description.toLowerCase().includes(searchInputValue.toLowerCase())))
         } else {
-            setFilteredTags(tags)
+            setFilteredTags(visibleTags)
         }
     }
 

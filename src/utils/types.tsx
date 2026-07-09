@@ -83,6 +83,7 @@ export interface ITag {
   category?: string,
   priority?: string
   readOnly?: boolean
+  visible?: boolean
 }
 
 export interface IDataCollection {

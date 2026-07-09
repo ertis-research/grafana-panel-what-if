@@ -1,7 +1,7 @@
 import React, { ChangeEvent, useEffect, useState } from 'react'
 import { AppEvents, SelectableValue, StandardEditorContext } from "@grafana/data";
 import { FormatTags, IExtraCalc, IFormat, IModel, IModelConnection, ISelect, ITag } from 'utils/types';
-import { Alert, Button, Checkbox, CodeEditor, Collapse, ConfirmButton, ControlledCollapse, Form, FormAPI, HorizontalGroup, InlineField, Input, InputControl, MultiSelect, Select, useTheme2 } from '@grafana/ui';
+import { Alert, Button, Checkbox, CodeEditor, ConfirmButton, ControlledCollapse, Form, FormAPI, HorizontalGroup, InlineField, Input, InputControl, MultiSelect, Select, useTheme2 } from '@grafana/ui';
 import { ModelConnectionDefault, ModelDefault } from 'utils/default';
 import { dataFrameToOptions, enumToSelect, extraCalcToOptions, formatsToOptions } from 'utils/utils'
 import { TagsForm } from './tagsForm';
@@ -285,7 +285,7 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
                             name="extraCalcs"
                         />
                     </InlineField>
-                    <Collapse label="Model queries" collapsible={false} isOpen={true} className={css({ color: useTheme2().colors.text.primary })}>
+                    <ControlledCollapse label="Model queries" isOpen={false} className={css({ color: useTheme2().colors.text.primary })}>
                         <p style={{ marginBottom: '5px', marginTop: '5px' }}>Variables</p>
                         <InlineField label="Time variable" labelWidth={20} required disabled={disabled} grow invalid={checkVariableIsInvalid(selectedVarTime, selectedVarTags)} error={"Variables have to be different"}>
                             <InputControl
@@ -428,8 +428,8 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
                         <InlineField label="Select date only" labelWidth={20} disabled={disabled} grow style={{ display: 'flex', alignItems: 'center' }}>
                             <Checkbox {...register("onlyDateRange")} disabled={disabled} value={currentModel.onlyDateRange} onChange={() => handleOnChangeModelCheckBox('onlyDateRange')} />
                         </InlineField>
-                    </Collapse>
-                    <ControlledCollapse label="Connections with model" collapsible isOpen={true} className={css({ color: useTheme2().colors.text.primary })}>
+                    </ControlledCollapse>
+                    <ControlledCollapse label="Connections with model" collapsible isOpen={false} className={css({ color: useTheme2().colors.text.primary })}>
                         <ConnectionsForm
                             connections={connections}
                             setConnections={setConnections}

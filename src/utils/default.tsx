@@ -68,7 +68,8 @@ export const ModelDefault: IModel = {
 export const TagDefault: ITag = {
     id: "",
     category: "default",
-    readOnly: false
+    readOnly: false,
+    visible: true
 }
 
 export const ContextDefault: IContext = {
@@ -99,77 +100,3 @@ export const CollectionDefault: IDataCollection = {
     data: [],
     interval: IntervalDefault
 }
-
-export const sampleData: ITag[] = [
-    {
-        id: "TAG1",
-        description: "ADSADSDSADSA",
-        category: "Categoria 0",
-        readOnly: false
-    },
-    {
-        id: "TAG2",
-        description: "descripcion1",
-        category: "Categoria 1",
-        readOnly: false
-    },
-    {
-        id: "TAG3",
-        description: "ADS",
-        category: "Categoria 1",
-        readOnly: false
-    },
-    {
-        id: "TAG4",
-        description: "descripcion1",
-        category: "Categoria 2",
-        readOnly: false
-    },
-    {
-        id: "TAG5",
-        description: "descripcion1",
-        category: "Categoria 3",
-        readOnly: false
-    },
-    {
-        id: "TAG6",
-        description: "descripcion1",
-        category: "Categoria 3",
-        readOnly: false
-    },
-    {
-        id: "TAG7",
-        description: "descripcion1",
-        category: "Categoria 1",
-        readOnly: false
-    },
-    {
-        id: "TAG8",
-        description: "descripcion1",
-        category: "Categoria 1",
-        readOnly: false
-    },
-    {
-        id: "TAG9",
-        description: "descripcion1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        category: "Categoria 1",
-        readOnly: false
-    },
-    {
-        id: "TAG10",
-        category: "Categoria 2",
-        readOnly: false
-    },
-    {
-        id: "TAG11",
-        description: "descripcion1",
-        category: "Categoria 3",
-        readOnly: false
-    },
-    {
-        id: "TAG12",
-        description: "descripcion1",
-        category: "Categoria 3",
-        readOnly: false
-    }
-]
