@@ -62,7 +62,8 @@ export const ModelDefault: IModel = {
     columnNameExtraInfo: "",
     columnValueExtraInfo: "",
     isListValues: false,
-    isTransposeList: false
+    isTransposeList: false,
+    realValueIfOne: false
 }
 
 export const TagDefault: ITag = {

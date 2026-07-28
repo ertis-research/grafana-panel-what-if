@@ -285,6 +285,9 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
                             name="extraCalcs"
                         />
                     </InlineField>
+                    <InlineField label="Show abs values in plot if only one value is available" labelWidth={43} disabled={disabled} grow style={{ display: 'flex', alignItems: 'center' }}>
+                        <Checkbox {...register("realValueIfOne")} disabled={disabled} value={currentModel.realValueIfOne} onChange={() => handleOnChangeModelCheckBox('realValueIfOne')} />
+                    </InlineField>
                     <ControlledCollapse label="Model queries" isOpen={false} className={css({ color: useTheme2().colors.text.primary })}>
                         <p style={{ marginBottom: '5px', marginTop: '5px' }}>Variables</p>
                         <InlineField label="Time variable" labelWidth={20} required disabled={disabled} grow invalid={checkVariableIsInvalid(selectedVarTime, selectedVarTags)} error={"Variables have to be different"}>

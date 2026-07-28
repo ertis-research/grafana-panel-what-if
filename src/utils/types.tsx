@@ -178,9 +178,10 @@ export interface IModel {
   columnValue?: string,
   columnNameExtraInfo: string,
   columnValueExtraInfo: string,
-  numberOfValues?: number
-  isListValues: boolean
-  isTransposeList: boolean
+  numberOfValues?: number,
+  isListValues: boolean,
+  isTransposeList: boolean,
+  realValueIfOne?: boolean
 }
 
 export interface IFormat {

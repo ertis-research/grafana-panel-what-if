@@ -278,126 +278,137 @@ export const PredictModel: React.FC<Props> = ({ model, collections, updateCollec
     // -------------------------------------------------------------------------------------------------------------
 
     const showPlot = (results: IResult[], intervalType: IntervalTypeEnum) => {
-        // CHANGED: Removed the hardcoded r.result[0] constraint so we accept multi-model arrays
-        const filterResults = results.filter((r: IResult) => r.id !== idDefault && r.id !== idNew && r.correspondsWith !== undefined && r.result !== undefined && r.result.length > 0)
-        if (filterResults.length < 1) return <div></div>
-        const tagData: Record<string, { values_x: number[], values_y: number[], text: string[], modelName: string, tagName: string }> = {}
+    // CHANGED: Removed the hardcoded r.result[0] constraint so we accept multi-model arrays
+    const filterResults = results.filter((r: IResult) => r.id !== idDefault && r.id !== idNew && r.correspondsWith !== undefined && r.result !== undefined && r.result.length > 0)
+    if (filterResults.length < 1) return <div></div>
+    
+    // NUEVO: Añadimos 'meanValues_x' a la interfaz del Record para guardar la media
+    const tagData: Record<string, { values_x: number[], meanValues_x: number[], values_y: number[], text: string[], modelName: string, tagName: string }> = {}
+    
+    // NUEVO: Un Set para contar cuántos tags distintos estamos pintando
+    const uniqueTags = new Set<string>();
 
-        filterResults.forEach((r: IResult) => {
-            if (r.result === undefined || !r.correspondsWith) return
+    filterResults.forEach((r: IResult) => {
+        if (r.result === undefined || !r.correspondsWith) return
 
-            // CHANGED: Iterate over all models in the result array instead of just index 0
-            r.result.forEach((resItem: IResultByConnection) => {
-                if (resItem.result === 'ERROR' || typeof resItem.result !== 'number') return;
+        // CHANGED: Iterate over all models in the result array instead of just index 0
+        r.result.forEach((resItem: IResultByConnection) => {
+            if (resItem.result === 'ERROR' || typeof resItem.result !== 'number') return;
 
-                const modelName = resItem.connectionName || 'Default';
-                const modelId = resItem.connectionId;
+            const modelName = resItem.connectionName || 'Default';
+            const modelId = resItem.connectionId;
 
-                // CHANGED: Skip this model if it has been deselected in the table
-                if (activeModels.length > 0 && !activeModels.includes(modelId)) return;
-                if (r.correspondsWith === undefined) return;
-                Object.entries(r.correspondsWith).forEach(([tag, intervalValue]: [string, number]) => {
-                    if (r.data[tag] === undefined) return
+            // CHANGED: Skip this model if it has been deselected in the table
+            if (activeModels.length > 0 && !activeModels.includes(modelId)) return;
+            if (r.correspondsWith === undefined) return;
+            
+            Object.entries(r.correspondsWith).forEach(([tag, intervalValue]: [string, number]) => {
+                if (r.data[tag] === undefined) return
 
-                    // CHANGED: Create a distinct trace name containing the model name if multiple exist
-                    const traceName = activeModels.length > 0 ? `${modelName} - ${tag}` : tag;
+                // NUEVO: Registramos el tag en el Set
+                uniqueTags.add(tag);
 
-                    if (!tagData[traceName]) {
-                        tagData[traceName] = {
-                            values_x: [],
-                            values_y: [],
-                            text: [],
-                            modelName: modelName,
-                            tagName: tag
-                        }
+                // CHANGED: Create a distinct trace name containing the model name if multiple exist
+                const traceName = activeModels.length > 0 ? `${modelName} - ${tag}` : tag;
+                const meanValue = getMean(r.data[tag]); // Calculamos la media una vez
+
+                if (!tagData[traceName]) {
+                    tagData[traceName] = {
+                        values_x: [],
+                        meanValues_x: [], // Inicializamos el array
+                        values_y: [],
+                        text: [],
+                        modelName: modelName,
+                        tagName: tag
                     }
+                }
 
-                    tagData[traceName].values_x.push(intervalValue)
-                    tagData[traceName].values_y.push(setDecimals(resItem.result as number))
-                    tagData[traceName].text.push(setDecimals(getMean(r.data[tag])))
-                })
+                tagData[traceName].values_x.push(intervalValue)
+                tagData[traceName].meanValues_x.push(meanValue) // Guardamos el valor de la media
+                tagData[traceName].values_y.push(setDecimals(resItem.result as number))
+                tagData[traceName].text.push(setDecimals(meanValue))
             })
         })
+    })
 
-        const dataArray: Data[] = Object.entries(tagData).map(([tag, { values_x, values_y, text, modelName, tagName }]) => ({
-            x: values_x,
-            y: values_y,
-            text: text,
-            type: 'scatter',
-            name: tag,
-            hovertemplate:
-                `<b>Modelo:</b> ${modelName}<br>` +
-                `<b>Tag:</b> ${tagName}<br>` +
-                `<b>Eje X:</b> %{x}<br>` +
-                `<b>Eje Y:</b> %{y}<br>` +
-                `<b>Media:</b> %{text}` +
-                `<extra></extra>`
-        }))
+    // NUEVO: Verificamos si debemos aplicar la lógica del valor real en X
+    const applyRealValueX = model?.realValueIfOne && uniqueTags.size === 1;
 
-        //console.log('dataArrayPLOT', dataArray)
+    const dataArray: Data[] = Object.entries(tagData).map(([tag, { values_x, meanValues_x, values_y, text, modelName, tagName }]) => ({
+        // NUEVO: Condicionamos qué array le pasamos al eje X
+        x: applyRealValueX ? meanValues_x : values_x, 
+        y: values_y,
+        text: text,
+        type: 'scatter',
+        name: tag,
+        hovertemplate:
+            `<b>Model:</b> ${modelName}<br>` +
+            `<b>Tag:</b> ${tagName}<br>` +
+            `<b>X Axis:</b> %{x}<br>` +
+            `<b>Y Axis:</b> %{y}<br>` +
+            `<b>Set point:</b> %{text}` +
+            `<extra></extra>`
+    }))
 
-        const layoutObj: Partial<Layout> = {
-            width: sizePlot.width,
-            height: sizePlot.height,
-            showlegend: true,
-            legend: {
-                orientation: 'h',
-                font: {
-                    color: theme.colors.text.primary
-                }
-            },
-            margin: {
-                t: 30,
-                b: 80,
-                l: 80,
-                r: 50
-            },
-            paper_bgcolor: 'rgba(0,0,0,0)',
-            plot_bgcolor: 'rgba(0,0,0,0)',
-            xaxis: {
-                tickcolor: theme.colors.text.primary,
-                zerolinecolor: theme.colors.text.primary,
-                gridcolor: theme.colors.text.primary,
-                color: theme.colors.text.primary,
-                ticksuffix: (intervalType === IntervalTypeEnum.percentage) ? "%" : ""
-            },
-            yaxis: {
-                tickcolor: theme.colors.text.primary,
-                zerolinecolor: theme.colors.text.primary,
-                gridcolor: theme.colors.text.primary,
+    //console.log('dataArrayPLOT', dataArray)
+
+    const layoutObj: Partial<Layout> = {
+        width: sizePlot.width,
+        height: sizePlot.height,
+        showlegend: true,
+        legend: {
+            orientation: 'h',
+            font: {
                 color: theme.colors.text.primary
             }
+        },
+        margin: {
+            t: 30,
+            b: 80,
+            l: 80,
+            r: 50
+        },
+        paper_bgcolor: 'rgba(0,0,0,0)',
+        plot_bgcolor: 'rgba(0,0,0,0)',
+        xaxis: {
+            tickcolor: theme.colors.text.primary,
+            zerolinecolor: theme.colors.text.primary,
+            gridcolor: theme.colors.text.primary,
+            color: theme.colors.text.primary,
+            // NUEVO: Evitamos concatenar "%" si estamos mostrando el valor real (media)
+            ticksuffix: (!applyRealValueX && intervalType === IntervalTypeEnum.percentage) ? "%" : ""
+        },
+        yaxis: {
+            tickcolor: theme.colors.text.primary,
+            zerolinecolor: theme.colors.text.primary,
+            gridcolor: theme.colors.text.primary,
+            color: theme.colors.text.primary
         }
-
-        const newButton: ModeBarButtonAny = {
-            title: 'Download plot as png',
-            name: 'Download plot as png',
-            icon: Icons.camera,
-            click: async (gd: PlotlyHTMLElement) => {
-                //console.log("AAA")
-                await toImage(gd, {
-                    width: 900,
-                    height: 900,
-                    format: 'png'
-                }).then((img: string) => {
-                    //let image = new Image()
-                    //image.src = img
-                    let w = window.open("")
-                    if (w !== null) w.document.write('<iframe src="' + img + '" frameborder="0" style="border:0; top:0px; left:0px; bottom:0px; right:0px; width:100%; height:100%;" allowfullscreen></iframe>');
-
-                    //w.document.write(image.outerHTML)
-                })
-            }
-        }
-
-        const config: Partial<Config> = {
-            //modeBarButtonsToAdd: [btnCapture],
-            modeBarButtonsToRemove: ['toImage'],
-            modeBarButtonsToAdd: [newButton]
-        }
-
-        return <Plot style={{ margin: '0px', padding: '0px' }} layout={layoutObj} data={dataArray} config={config} />
     }
+
+    const newButton: ModeBarButtonAny = {
+        title: 'Download plot as png',
+        name: 'Download plot as png',
+        icon: Icons.camera,
+        click: async (gd: PlotlyHTMLElement) => {
+            await toImage(gd, {
+                width: 900,
+                height: 900,
+                format: 'png'
+            }).then((img: string) => {
+                let w = window.open("")
+                if (w !== null) w.document.write('<iframe src="' + img + '" frameborder="0" style="border:0; top:0px; left:0px; bottom:0px; right:0px; width:100%; height:100%;" allowfullscreen></iframe>');
+            })
+        }
+    }
+
+    const config: Partial<Config> = {
+        modeBarButtonsToRemove: ['toImage'],
+        modeBarButtonsToAdd: [newButton]
+    }
+
+    return <Plot style={{ margin: '0px', padding: '0px' }} layout={layoutObj} data={dataArray} config={config} />
+}
 
     const buildResultCard = (col: IDataCollection, targetId: string, title: string, extraStyles?: React.CSSProperties, className = '') => {
         if (!col.results) return <div></div>;
