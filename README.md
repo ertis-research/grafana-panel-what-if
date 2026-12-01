@@ -35,6 +35,7 @@ Also we have made every effort to design the panel to be abstract and intuitive,
       - [Basic options](#basic-options)
       - [Models](#models)
       - [Formats](#formats)
+      - [Time series models](#time-series-models)
       - [Data import queries](#data-import-queries)
       - [Extra information](#extra-information)
       - [Extra calculation](#extra-calculation)
@@ -311,6 +312,7 @@ The basic configuration of the model has the following fields:
 - **ID** (required): Identifier of the model.
 - **Name** (optional): Display name of the model (it will be shown as main text in the selector of [step 1](#step-1-select-model)).
 - **Description** (optional): Description of the model to facilitate its identification by the users (it will be shown under the identifier in the selector of [step 1](#step-1-select-model)).
+- **Type**: _Single instant_ (default) or _Time series_. Time series models receive a whole multivariate series instead of one instant; see [Time series models](#time-series-models). Models saved without a type are treated as _Single instant_, so existing dashboards keep working unchanged.
 - **Format** (required): Formats used by the model to process its input and output data. The available options will be those configured in the [corresponding section](#formats).
 - **Decimals:** Defines the number of decimals to which the prediction results will be rounded. This rounding will not be applied for the prediction or export, but will only be visual when displaying the results both individually and in the graph.
 - **Extra calculation**: Identifier for an additional calculation that can be executed using model data to obtain information that enhances the analysis. Refer to the [corresponding section](#extra-calculation) for more information.
@@ -540,6 +542,118 @@ Your Output template must be a "stencil" that matches this structure. You only w
 
 **How It Works:** The panel removes the prefix `{ "model_id": "v2", "predictions": [` and the suffix `] }` from the response. The remaining string, `0.75, 0.82,` is then split by the comma and parsed into the numeric results `[0.75, 0.82]`.
 
+#### Time series models
+
+Besides the default _Single instant_ models (one value, or list of values, per tag at a given instant), a model can be configured as a **Time series** model. These models receive a multivariate time series (one line per tag over a shared time axis) and return a predicted series. Everything is configured, nothing is model-specific: the model type is selected in the model form (_Type_), and the request/response shape is defined in the [format](#formats) used by the model.
+
+> [!NOTE]
+> The _Intervals_ and _Extra calculation_ features are **not available** for time series models. Models saved without a type remain _Single instant_ and behave exactly as before.
+
+##### Model configuration
+
+When the type is _Time series_, the following applies to the model form:
+- **Range query** (required): query used to load the series. It receives the start and stop of the range through dashboard variables: the **Start datetime variable** (required, it must be different from the time variable) and the time variable of the model (stop). See [data import queries](#data-import-queries).
+- **Time column** (optional): name of the time column of the query. If empty, the first time field of the result is used.
+- **Tags column** and **Values column**: they select the layout of the query result:
+  - **Long format** (Tags column filled): one row per `(time, tag, value)`. The Values column is optional; if empty, the first numeric field is used.
+  - **Wide format** (Tags column empty): one column per tag, named exactly as the tag ID.
+- Only the tags defined in the model are kept. All tags share a single time axis (the sorted union of all timestamps) and gaps are filled with the previous value (leading gaps with the first known value), so every line has the same length.
+- Fields that do not apply (extra calculation, list/transpose values, etc.) are hidden, but their values are kept if you switch the type back.
+
+The format of a time series model has one extra field, **Time format**, which defines how the timestamps are sent to the model:
+
+| Time format | Result |
+| :--- | :--- |
+| `ISO 8601` (default) | `2026-01-01T00:00:00.000Z` |
+| `Epoch (seconds)` | `1767225600` (number) |
+| `Epoch (milliseconds)` | `1767225600000` (number) |
+| Custom pattern | A [moment](https://momentjs.com/docs/#/displaying/format/) pattern rendered in UTC, e.g. `YYYY-MM-DD HH:mm:ssZ` gives `2026-01-01 00:00:00+00:00` |
+
+##### Input format
+
+If the format has no input template, `[$input, $timestamps]` is used. The data of a time series is sent in **one request per scenario and per connection** (see [connections](#connections)): one with the original data and, if at least one point was modified, another with the modified data.
+
+| Keyword | What It Does |
+| :--- | :--- |
+| **`$input`** | One row per instant, with the values of the tags in the order of the model tag list: `[[f1, ..., fM], [f1, ..., fM], ...]`. |
+| **`$timestamps`** | JSON array with all the timestamps, serialized with the _Time format_. |
+| **`$each`** <br> **`$end-each`** | Block repeated once per instant (items joined by commas). Inside it, `$time` is the timestamp of the instant and `$input` its row of values (without brackets). |
+| **`$tag-each`** <br> **`$tag-end-each`** | Inside `$each`, repeated for every tag in the instant: `$tag` is the tag name and `$input` its value at that instant. |
+
+Example with the template `[$input, $timestamps]` and the time format `YYYY-MM-DD HH:mm:ssZ`. The body sent is a list of rows (one per instant) followed by the list of timestamps:
+
+```json
+[
+  [[264.0, 10.27, ...], ..., [270.5, 9.84, ...]],
+  ["2026-01-01 00:00:00+00:00", ..., "2026-01-07 00:00:00+00:00"]
+]
+```
+
+Example with `$each` and `$tag-each`, to send one object per instant:
+
+```
+{ "data": [ $each { "time": $time, $tag-each $tag : $input $tag-end-each } $end-each ] }
+```
+
+```json
+{ "data": [
+  { "time": "2026-01-01T00:00:00.000Z", "TagA": 264.0, "TagB": 10.27 },
+  { "time": "2026-01-02T00:00:00.000Z", "TagA": 263.1, "TagB": 10.31 }
+] }
+```
+
+Before building the body, the model/connection [pre-processing and scaling](#pre-processing-and-scaling-of-input-data) are applied as usual. The preprocess code receives, besides `data`, a `timestamps` array (epoch milliseconds) with the time axis of the series.
+
+##### Output format
+
+If the format has no output template, `[$output, $output-time]` is used. The output template is a JSON "stencil" that is matched against the JSON response (no text cutting is involved, so any layout works).
+
+| Keyword | What It Does |
+| :--- | :--- |
+| **`$output`** | Marks where the predicted values are. |
+| **`$output-time`** | Marks where the timestamps of the predicted values are (optional). Strings (any date format readable as a date) and numbers (seconds or milliseconds) are accepted. |
+
+Example with the template `[$output, $output-time]` for this response:
+
+```json
+[
+  [-2658.39, -2640.12, ...],
+  ["2026-01-08T00:00:00Z", "2026-01-09T00:00:00Z", ...]
+]
+```
+
+When the template contains a **single element** with placeholders inside an array, it is a **repeated pattern** applied to every element of the response array. This allows responses made of tuples or objects:
+
+| Response | Output template |
+| :--- | :--- |
+| `[["2026-01-08T00:00:00Z", -2658.39], ["2026-01-09T00:00:00Z", -2640.12]]` | `[[$output-time, $output]]` |
+| `{"forecast": [{"t": "2026-01-08T00:00:00Z", "v": -2658.39}, {"t": "2026-01-09T00:00:00Z", "v": -2640.12}]}` | `{"forecast": [{"t": $output-time, "v": $output}]}` |
+
+If the template does not contain `$output-time`, the K predicted values are aligned with the **last K input timestamps** (typical for forecast models with a lookback window). If there are more predicted values than input timestamps, the position index is used instead. An error is shown if the response is not valid JSON or does not match the template.
+
+##### Using time series models in the panel
+
+- **Step 2 (import):** the series is loaded from the range query (using the dashboard time range or the selected start/stop) or from a CSV file. One collection is created per import.
+- **Step 3 (modify):** all the lines of the collection are drawn over the time axis. Select the **active line** (with the selector or by clicking its legend entry); only that line is editable and the rest are dimmed. The original series of the active line is drawn dashed as reference.
+  - **Drag** a point of the active line vertically to modify it (the time of the point never changes). Modified points are marked with a bigger marker.
+  - **Double click** a modified point to restore its original value.
+  - _Reset line_ restores the whole active line and _Reset all_ restores every line.
+  - The collapsible table of modified points shows the time, original and new value of each one; the new value can be typed directly and each point can be reset individually. Tags marked as read only cannot be edited.
+- **Step 4 (predict):** the model is executed for the original data and, if there are modifications, for the modified data too, on every connection. The chart shows for each connection the prediction with the **original data** (dashed) and with the **modified data** (solid), so the effect of the changes is visible at a glance. With several connections they can be shown/hidden individually.
+- **Step 5 (export):** see below.
+
+##### CSV format for time series
+
+The CSV is in wide format. The first block contains the input and the header must start with `TIME` (ISO 8601 or any date readable by the panel), followed by one column per tag. Modified values are stored in `<tag>_NEW` columns (only written if there are modifications; an empty cell means not modified):
+
+```
+TIME,TagA,TagB,TagA_NEW,TagB_NEW
+2026-01-01T00:00:00.000Z,264,10.27,270,
+2026-01-02T00:00:00.000Z,263.1,10.31,,
+```
+
+When exporting results, a blank line and a second block are added with one `<connection>_DEFAULT` (original data) and `<connection>_NEW` (modified data) column per connection (prefixed by the connection name when there are several models), on the sorted union of the timestamps of the predicted series. On import only the first block is read and empty cells are filled with the neighbouring value.
+
 #### Data import queries
 
 The values of the tags of the model can be imported directly from one of the data sources configured in Grafana. To do this, a query must be constructed which, taking into account the list of tags in the model, performs the necessary calculations to obtain the input values at a specific time instant. This must return a table that relates each tag with to at least one value. For example, a possible result would be:
@@ -572,6 +686,7 @@ Optionally, we can enable data import using a time range. This does not replace 
 - **Query** (required): Query that allows importing the values of the tags used by the model. This must be configured in its corresponding tab. For this case, it is desirable to allow data to be extracted from a range. 
 - **Start datetime variable** (required): Table variable to be replaced by the time instant in ISO 8601 UTC (e.g. 2023-03-01T13:46:58Z) selected by the user during the data import ([step 2](#step-2-import-data)) from date and time (_Set datetime_). Within the query, this variable must be added as the start datetime to extract the data. The variable previously configured as _variable time_ should be used as the stop datetime.
 - **Select date only** (optional): If enabled, the time field will be hidden during data import in Step 2. Only the date will be selectable, and the previously configured variables (_start datetime_ and _time variable_) will automatically be filled in ISO format without the time component (e.g., 2023-03-01).
+- **Minimum range** (optional): Minimum time span (stop - start) that a range import must cover, as a Grafana duration (e.g. `17d`, `12h`, `2w`). If the selected range (or the dashboard range, for time series models) is shorter, the import is blocked and a warning is shown. Empty means no limit.
 
 With this configuration, the tool will be able to replace the value of the dashboard variables with the appropriate ones and extract the information returned by the data source to be entered as original data in the tag list of the modification section ([step 3](#step-3-modify-data)).
 

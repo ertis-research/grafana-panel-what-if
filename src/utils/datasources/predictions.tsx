@@ -3,9 +3,10 @@ import { ConnectionType, IData, IDataCollection, IDataPred, IFormat, IInterval, 
 //import * as dfd from "danfojs"
 import { idDefault, idNew, varEachInput, varEachInputEnd, varEachTag, varEachTagEnd, varInput, varTag, variableOutput } from "../constants"
 import vm from 'vm'
-import { checkAbort, decimalCount, deepCopy, getMean, round, transposeMatrix } from "../utils"
+import { checkAbort, decimalCount, deepCopy, getMean, isTimeSeriesModel, round, transposeMatrix } from "../utils"
 import { Buffer } from 'buffer'
 import log from "utils/logger";
+import { predictTimeSeriesCollection } from "./timeSeries";
 
 const pulse = () => new Promise(resolve => setTimeout(resolve, 0));
 
@@ -15,6 +16,8 @@ const pulse = () => new Promise(resolve => setTimeout(resolve, 0));
 
 export const predictCollection = async (model: IModel, col: IDataCollection, signal?: AbortSignal) => {
     log.info("[predictCollection] Starting prediction for collections " + col.name);
+    // Time series models use their own isolated pipeline; single instant flow below is untouched
+    if (isTimeSeriesModel(model)) return predictTimeSeriesCollection(model, col, signal)
     return { ...col, results: await predictData(model, col, signal) }
 }
 
@@ -434,7 +437,7 @@ const applyEachInputBlock = async (allFormat: string, auxWithKeys: IDataPred[]):
 
 // ─── Función principal ────────────────────────────────────────────────────────
 
-const addFormatInput = async (data: IDataPred[], isListValues: boolean, isTransposeList: boolean, format?: IFormat): Promise<string> => {
+export const addFormatInput = async (data: IDataPred[], isListValues: boolean, isTransposeList: boolean, format?: IFormat): Promise<string> => {
     log.debug("[addFormatInput] Starting execution");
     log.debug("[addFormatInput] data:", data);
     log.debug("[addFormatInput] flags -> isListValues:", isListValues, "isTransposeList:", isTransposeList);
@@ -473,7 +476,7 @@ const addFormatInput = async (data: IDataPred[], isListValues: boolean, isTransp
     return body;
 };
 
-const removeFormatOutput = (result: string, format?: IFormat): number[] => {
+export const removeFormatOutput = (result: string, format?: IFormat): number[] => {
     if (format !== undefined) {
         const indx = format.output.indexOf(variableOutput)
 
@@ -526,13 +529,17 @@ export const applyScaler = async (scaler: IScaler, data_dict: IDataPred): Promis
     return scaled_data_dict;
 }
 
-export const applyPreprocess = async (code: string, data: IDataPred, signal?: AbortSignal) => {
+/**
+ * Runs the user-supplied preprocess code in a sandbox exposing `data`.
+ * @param extraContext Additional read-only variables exposed to the code (e.g. `timestamps` for time series models).
+ */
+export const applyPreprocess = async (code: string, data: IDataPred, signal?: AbortSignal, extraContext?: Record<string, unknown>) => {
     log.debug("[applyPreprocess] Applying preprocess code");
     if (code !== PreprocessCodeDefault) {
         await pulse()
         checkAbort(signal)
         try {
-            const sandbox = { data: data }
+            const sandbox = { ...extraContext, data: data }
             let context = vm.createContext(sandbox) // https://stackoverflow.com/a/55056012/16131308 <--- te quiero
             data = vm.runInContext(code, context)
             log.info("[applyPreprocess] Preprocess executed successfully");
@@ -548,13 +555,11 @@ export const applyPreprocess = async (code: string, data: IDataPred, signal?: Ab
 /* NETWORK REQUEST */
 /* -------------------------------------------------- */
 
-const executeConnectionRequest = async (
-    conn: IModelConnection,
-    body: string,
-    format: IFormat | undefined,
-    index: number,
-    signal?: AbortSignal
-) => {
+/**
+ * Builds the target URL (direct or through the Infinity datasource proxy), headers and fetch options
+ * of a connection. Shared by the single instant and time series pipelines.
+ */
+export const buildConnectionRequest = (conn: IModelConnection, body: string, signal?: AbortSignal): { targetUrl: string, requestOptions: RequestInit } => {
     let myHeaders = new Headers();
     myHeaders.append("Content-Type", "application/json");
 
@@ -578,6 +583,18 @@ const executeConnectionRequest = async (
         body: body,
         signal: signal
     };
+
+    return { targetUrl, requestOptions }
+}
+
+const executeConnectionRequest = async (
+    conn: IModelConnection,
+    body: string,
+    format: IFormat | undefined,
+    index: number,
+    signal?: AbortSignal
+) => {
+    const { targetUrl, requestOptions } = buildConnectionRequest(conn, body, signal)
 
     log.info(`[sendRequest][Conn ${index}] Sending HTTP request to model:`, targetUrl);
 

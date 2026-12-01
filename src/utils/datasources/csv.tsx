@@ -4,6 +4,8 @@ import { idDefault, idNew } from "../constants";
 import { IntervalDefault } from "../default";
 import { DateTime, dateTime } from "@grafana/data";
 import { getMean } from "utils/utils";
+import log from "utils/logger";
+import { getEffectiveSeries, getPointStates } from "./timeSeries";
 
 const compare = (a: IData, b: IData) => {
     if ((a.new_value !== undefined && b.new_value === undefined)
@@ -188,4 +190,156 @@ export const CSVtoData = (csv: string[][], model: IModel): IData[] => {
         })
     }
     return fileData
+}
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Time series models
+// ---------------------------------------------------------------------------------------------------------------------
+
+const TIME_COLUMN = "TIME"
+const NEW_SUFFIX = "_NEW"
+const DEFAULT_SUFFIX = "_DEFAULT"
+
+/**
+ * Parses a CSV time cell: ISO text or an epoch number. Numbers below 1e11 are taken as seconds
+ * (1e11 s is year 5138, while 1e11 ms is 1973), any bigger number as milliseconds.
+ */
+const parseCSVTime = (cell: string): number | undefined => {
+    const text = cell.trim()
+    if (text === "") return undefined
+    if (!isNaN(Number(text))) {
+        const num = Number(text)
+        return Math.abs(num) < 1e11 ? num * 1000 : num
+    }
+    const parsed = dateTime(text)
+    return parsed.isValid() ? parsed.valueOf() : undefined
+}
+
+/** Replaces missing points with the previous value and, for leading gaps, with the first known one. */
+const fillMissingPoints = (values: Array<number | undefined>): number[] | undefined => {
+    const firstKnown = values.find((v) => v !== undefined)
+    if (firstKnown === undefined) return undefined
+    let last = firstKnown
+    return values.map((v) => {
+        last = v ?? last
+        return last
+    })
+}
+
+/**
+ * Converts a wide time series CSV (header `TIME,<tag1>,<tag2>,...`, optional `<tag>_NEW` columns)
+ * into the shared timestamps and one IData per model tag found in the file.
+ *
+ * Only the first block of the file is read: the results block written by `timeSeriesDataToCSV`
+ * starts with another `TIME` header and is ignored on import.
+ */
+export const csvTimeSeriesToData = (csv: string[][], model: IModel): { timestamps: number[]; data: IData[] } => {
+    const headerIdx = csv.findIndex((row) => row.length > 0 && row[0].trim().toUpperCase() === TIME_COLUMN)
+    if (headerIdx < 0) {
+        log.warn("[csvTimeSeriesToData] No TIME header found");
+        return { timestamps: [], data: [] }
+    }
+    const header = csv[headerIdx].map((h) => h.trim())
+
+    type Row = { time: number; cells: string[] }
+    const rows: Row[] = []
+    for (let i = headerIdx + 1; i < csv.length; i++) {
+        const row = csv[i]
+        if (row.length === 0 || row[0].trim().startsWith("#")) continue
+        if (row[0].trim().toUpperCase() === TIME_COLUMN) break // results block
+        const time = parseCSVTime(row[0])
+        if (time === undefined) {
+            log.warn(`[csvTimeSeriesToData] Row ${i} skipped: unparseable time '${row[0]}'`);
+            continue
+        }
+        rows.push({ time, cells: row })
+    }
+    rows.sort((a, b) => a.time - b.time)
+
+    const data: IData[] = []
+    model.tags.forEach((tag) => {
+        const colIdx = header.indexOf(tag.id)
+        if (colIdx < 0) return
+        const raw = fillMissingPoints(rows.map((r) => toNumberOrUndefined(r.cells[colIdx])))
+        if (raw === undefined) return
+
+        const newIdx = header.indexOf(tag.id + NEW_SUFFIX)
+        const newValues = newIdx >= 0 ? rows.map((r) => toNumberOrUndefined(r.cells[newIdx]) ?? null) : undefined
+        data.push({
+            id: tag.id,
+            raw_values: raw,
+            default_value: getMean(raw),
+            ...(newValues && newValues.some((v) => v !== null) ? { new_values: newValues } : {})
+        })
+    })
+
+    return { timestamps: rows.map((r) => r.time), data }
+}
+
+const toNumberOrUndefined = (cell: string | undefined): number | undefined => {
+    if (cell === undefined || cell.trim() === "") return undefined
+    const num = Number(cell)
+    return Number.isFinite(num) ? num : undefined
+}
+
+/**
+ * Exports a time series collection: first block with the input (`TIME`, original tags and, only when
+ * some point was modified, `<tag>_NEW`), then a blank line and a results block
+ * (`TIME,<connection>_DEFAULT,<connection>_NEW`). Model outputs carry their own timestamps, so the
+ * results block uses the sorted union of the timestamps of all returned series.
+ */
+export const timeSeriesDataToCSV = (collection: IDataCollection, isMultiModel: boolean) => {
+    const timestamps = collection.timestamps ?? []
+    const toIso = (ts: number) => dateTime(ts).toISOString()
+    // Effective series (overrides + modifiers) and which points differ from the original; modifiers are exported through their result
+    const effective = new Map(collection.data.map((d) => [d.id, { values: getEffectiveSeries(d, timestamps), states: getPointStates(d, timestamps) }]))
+    const hasNewValues = collection.data.some((d) => effective.get(d.id)?.states.some((state) => state !== 'original'))
+
+    const inputRows = timestamps.map((ts, idx) => {
+        const row: Record<string, string | number> = { [TIME_COLUMN]: toIso(ts) }
+        collection.data.forEach((d) => { row[d.id] = d.raw_values?.[idx] ?? "" })
+        if (hasNewValues) {
+            collection.data.forEach((d) => { const point = effective.get(d.id); row[d.id + NEW_SUFFIX] = point && point.states[idx] !== 'original' ? point.values[idx] : "" })
+        }
+        return row
+    })
+    const inputFields = [TIME_COLUMN, ...collection.data.map((d) => d.id), ...(hasNewValues ? collection.data.map((d) => d.id + NEW_SUFFIX) : [])]
+    let content = Papa.unparse({ fields: inputFields, data: inputRows })
+
+    const defaultResult = collection.results?.find((r: IResult) => r.id === idDefault)
+    const newResult = collection.results?.find((r: IResult) => r.id === idNew)
+    const connections = (defaultResult?.result ?? []).filter((c) => c.series !== undefined)
+
+    if (connections.length > 0) {
+        // series name -> (epoch ms -> value)
+        const columns: Array<{ name: string, points: Map<number, number> }> = []
+        const pointsOf = (res: IResult | undefined, connectionId: string) => {
+            const series = res?.result.find((c) => c.connectionId === connectionId)?.series
+            const points = new Map<number, number>()
+            if (series && res) {
+                // Without own timestamps the prediction is aligned with the last K input timestamps
+                const ts = series.timestamps ?? (res.timestamps ?? []).slice(-series.values.length)
+                series.values.forEach((v, idx) => { if (ts[idx] !== undefined) points.set(ts[idx], v) })
+            }
+            return points
+        }
+        connections.forEach((conn) => {
+            const prefix = isMultiModel ? (conn.connectionName || conn.connectionId) + "_" : ""
+            columns.push({ name: prefix + DEFAULT_SUFFIX.slice(1), points: pointsOf(defaultResult, conn.connectionId) })
+            columns.push({ name: prefix + NEW_SUFFIX.slice(1), points: pointsOf(newResult, conn.connectionId) })
+        })
+
+        const allTimes = Array.from(new Set(columns.flatMap((c) => Array.from(c.points.keys())))).sort((a, b) => a - b)
+        const resultRows = allTimes.map((ts) => {
+            const row: Record<string, string | number> = { [TIME_COLUMN]: toIso(ts) }
+            columns.forEach((c) => { row[c.name] = c.points.get(ts) ?? "" })
+            return row
+        })
+        // Same newline Papa.unparse uses (\r\n): mixing newlines makes Papa.parse glue the blank line and the next header to the last row
+        content += "\r\n\r\n" + Papa.unparse({ fields: [TIME_COLUMN, ...columns.map((c) => c.name)], data: resultRows })
+    }
+
+    const blob = new Blob([content], { type: 'text/csv;charset=utf-8,' })
+    return URL.createObjectURL(blob)
 }

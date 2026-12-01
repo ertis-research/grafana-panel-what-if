@@ -1,6 +1,6 @@
 import { Button, DatePickerWithInput, HorizontalGroup, IconButton, InlineLabel, Input, Modal, Pagination, useTheme2, VerticalGroup } from '@grafana/ui'
 import React, { Fragment, useContext, useEffect, useRef, useState } from 'react'
-import { Context, dateTimeLocalToString, getMean, round, dateToString } from 'utils/utils'
+import { Context, dateTimeLocalToString, getMean, round, dateToString, isTimeSeriesModel } from 'utils/utils'
 import { IData, IDataCollection, IModel, IntervalTypeEnum, IResult, ITag, IDynamicField, TypeDynamicField, IExtraCalc, IResultByConnection } from 'utils/types'
 import { idDefault, idNew, Steps } from 'utils/constants'
 import { predictCollection } from 'utils/datasources/predictions'
@@ -10,6 +10,7 @@ import { getAppEvents } from '@grafana/runtime'
 import { AppEvents, isDateTime, PanelData } from '@grafana/data'
 import { extraCalcCollection } from 'utils/datasources/extraCalc'
 import log from 'utils/logger'
+import { TimeSeriesResultPlot } from './timeSeriesResultPlot'
 
 interface Props {
     model?: IModel,
@@ -31,6 +32,8 @@ export const PredictModel: React.FC<Props> = ({ model, collections, updateCollec
     const context = useContext(Context)
     const appEvents = getAppEvents();
     const msgs = context.messages._panel._step4
+    const tsMsgs = context.messages._panel._timeSeries
+    const isTimeSeries = isTimeSeriesModel(model)
 
     const [state, setState] = useState<StatePredict>(StatePredict.EMPTY)
     const [sizePlot, setSizePlot] = useState<{ width: number, height: number }>({ width: 0, height: 0 })
@@ -55,7 +58,17 @@ export const PredictModel: React.FC<Props> = ({ model, collections, updateCollec
         log.debug("[Predict result] Running validation before prediction...");
         let msg = ""
 
-        if (model && currentCollIdx !== undefined) {
+        if (isTimeSeries) {
+            // Time series: every tag needs one value per timestamp
+            const col = (currentCollIdx !== undefined) ? collections[currentCollIdx] : undefined
+            if (!col || !col.timestamps || col.timestamps.length === 0) {
+                msg = tsMsgs.validateNoTimestamps
+            } else {
+                const timestampsLength = col.timestamps.length
+                const invalidTags = col.data.filter((d: IData) => d.raw_values?.length !== timestampsLength).map((d: IData) => d.id)
+                if (invalidTags.length > 0 || col.data.length === 0) msg = tsMsgs.validateLengthMismatch + invalidTags.join(", ")
+            }
+        } else if (model && currentCollIdx !== undefined) {
             const col = collections[currentCollIdx]
             //collections.forEach((col: IDataCollection) => {
             let error_tags: string[] = col.data.filter((d: IData) => d.default_value === undefined && (d.new_value === undefined || d.new_value.trim() === "")).map((d: IData) => d.id)
@@ -673,9 +686,60 @@ export const PredictModel: React.FC<Props> = ({ model, collections, updateCollec
         </div>
     }
 
+    /** Time series results: table to toggle connections (reused from the multi-connection table) + series chart. */
+    const timeSeriesResults = (col: IDataCollection) => {
+        if (!col.results) return <div></div>
+        const defaultData = col.results.find((r: IResult) => r.id === idDefault)
+        const newData = col.results.find((r: IResult) => r.id === idNew)
+        const connectionItems: IResultByConnection[] = defaultData?.result || newData?.result || []
+        const headerStyle: React.CSSProperties = { backgroundColor: theme.colors.background.secondary, borderBottom: `1px solid ${theme.colors.border.weak}`, color: theme.colors.text.secondary }
+        const pointsOf = (res: IResult | undefined, item: IResultByConnection) => {
+            const found = res?.result.find((c) => c.connectionId === item.connectionId)
+            return found?.series ? found.series.values.length : '-'
+        }
+
+        return <div style={{ marginTop: '10px', width: '100%' }}>
+            <div id="id-results-base" style={{ display: 'flex', flexDirection: 'column' }}>
+                {connectionItems.length > 1 && <div className="multi-model-container" style={{ backgroundColor: theme.colors.background.secondary }}>
+                    <table className="multi-model-table">
+                        <thead>
+                            <tr>
+                                <th style={headerStyle}>Model</th>
+                                <th style={headerStyle}>{msgs.originalValue}</th>
+                                <th style={headerStyle}>{msgs.newValue}</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {connectionItems.map((item: IResultByConnection, idx: number) => {
+                                const name = item.connectionName || `Model ${idx + 1}`
+                                return <tr key={item.connectionId}>
+                                    <td className="multi-model-name-cell" style={{ borderBottom: `1px solid ${theme.colors.border.weak}` }}>
+                                        <label className="multi-model-label">
+                                            <input type="checkbox" checked={activeModels.includes(item.connectionId)} onChange={() => toggleModel(item.connectionId)} />
+                                            <span className="multi-model-text" title={name} style={{ color: theme.colors.text.primary, cursor: 'pointer' }}>{name}</span>
+                                        </label>
+                                    </td>
+                                    <td style={{ color: theme.colors.text.primary, borderBottom: `1px solid ${theme.colors.border.weak}` }}>{pointsOf(defaultData, item)}</td>
+                                    <td style={{ color: theme.colors.text.primary, borderBottom: `1px solid ${theme.colors.border.weak}` }}>{pointsOf(newData, item)}</td>
+                                </tr>
+                            })}
+                        </tbody>
+                    </table>
+                </div>}
+            </div>
+            {/* The extra top margin only separates the chart from the connections table; without it, it would double the gap */}
+            <div id='id-results' style={{ width: '100%', backgroundColor: theme.colors.background.secondary, marginTop: connectionItems.length > 1 ? '10px' : '0px', padding: '0px' }}>
+                {(connectionItems.length > 1 && activeModels.length === 0)
+                    ? <div style={{ padding: '20px', textAlign: 'center', color: theme.colors.text.secondary, fontStyle: 'italic' }}>{tsMsgs.noConnectionSelected}</div>
+                    : <TimeSeriesResultPlot model={model} collection={col} activeConnectionIds={connectionItems.length > 1 ? activeModels : []} />}
+            </div>
+        </div>
+    }
+
     const showResults = () => {
         if (currentCollIdx !== undefined && currentCollIdx < collections.length) {
             const col: IDataCollection = collections[currentCollIdx]
+            if (isTimeSeries) return timeSeriesResults(col)
             if (col.results && col.resultsExtraCalc) {
                 return <div style={{ width: '100%', display: 'block' }}>
                     <div className='paginationBlock' id='id-pagination'>
@@ -726,7 +790,7 @@ export const PredictModel: React.FC<Props> = ({ model, collections, updateCollec
                 <VerticalGroup justify='center'>
                     {getButton}
                 </VerticalGroup>
-                {divExtraCalcs()}
+                {(isTimeSeries) ? null : divExtraCalcs()}
             </div>
             {divExtraInfo()}
         </div>

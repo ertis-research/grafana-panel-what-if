@@ -23,6 +23,12 @@ export enum Calc {
   div = "/"
 }
 
+/**
+ * Operation a time series modifier applies to a range of points of a line: the four arithmetic
+ * operations (`Calc`), a percentage change (`value` is the +/- percentage) or setting a fixed value.
+ */
+export type SeriesModifierOperation = Calc | 'percent' | 'set'
+
 export enum ExtraCalcFormat {
   raw = "Raw",
   addDays = "Add as days to selected date"
@@ -38,6 +44,19 @@ export enum FormatTags {
   dq = 'Double quotes',
   sq = 'Single quotes'
 }
+
+/**
+ * Kind of input a model expects.
+ * - `singleInstant`: one value (or list of values) per tag at a given instant (original behaviour).
+ * - `timeSeries`: a multivariate time series (one line per tag over a shared time axis).
+ */
+export enum ModelType {
+  SingleInstant = 'singleInstant',
+  TimeSeries = 'timeSeries'
+}
+
+/** Special values of `IFormat.timeFormat`; any other value is interpreted as a moment pattern. */
+export type TimeFormatPreset = 'iso' | 'epoch_s' | 'epoch_ms'
 
 export enum Method {
   POST = "POST",
@@ -97,6 +116,11 @@ export interface IDataCollection {
   extraInfo?: { [key: string]: any },
   resultsExtraCalc?: IResult[],
   conclusionExtraCalc?: ConclusionRes
+  /**
+   * Time series models only: shared time axis (epoch ms, sorted ascending) of every
+   * `IData.raw_values` / `IData.new_values` in this collection.
+   */
+  timestamps?: number[]
 }
 
 export interface IData {
@@ -105,6 +129,43 @@ export interface IData {
   raw_values?: number[],
   new_value?: string,
   set_percentage?: boolean
+  /**
+   * Time series models only: modified value per point (same length as `raw_values`).
+   * `null` means the point is not modified. `raw_values` always keeps the original series.
+   */
+  new_values?: Array<number | null>
+  /**
+   * Time series models only: ordered operations applied over ranges of the original series (`raw_values`).
+   * The effective series of a line is, per point, the `new_values` override when present, otherwise the
+   * original value with every modifier whose range contains the point applied in order.
+   */
+  modifiers?: ISeriesModifier[]
+}
+
+/**
+ * Operation applied by the user over a time range of one line of a time series collection.
+ * It is runtime state of the collection (not saved in the panel options).
+ */
+export interface ISeriesModifier {
+  /** Unique id, used as React key and to remove the modifier. */
+  id: string
+  operation: SeriesModifierOperation
+  /** Operand: amount, factor, divisor, +/- percentage or the value to set, depending on `operation`. */
+  value: number
+  /** Start of the affected range (epoch ms, inclusive). */
+  fromTime: number
+  /** End of the affected range (epoch ms, inclusive). */
+  toTime: number
+}
+
+/** Why a point of a line differs (or not) from the original series. */
+export type SeriesPointState = 'original' | 'manual' | 'modifier'
+
+/** Series returned by a time series model for one scenario and connection. */
+export interface ITimeSeriesPrediction {
+  values: number[]
+  /** Epoch ms. Present when the model response provides its own timestamps. */
+  timestamps?: number[]
 }
 
 export interface IResultByConnection {
@@ -112,6 +173,8 @@ export interface IResultByConnection {
   connectionName?: string,
   result?: number | string,
   processedData?: IDataPred
+  /** Time series models only: predicted series (replaces `result`). */
+  series?: ITimeSeriesPrediction
 }
 
 export interface IResult {
@@ -119,6 +182,8 @@ export interface IResult {
   data: IDataPred,
   result: IResultByConnection[],
   correspondsWith?: Record<string, number>
+  /** Time series models only: timestamps (epoch ms) of the input sent in this scenario. */
+  timestamps?: number[]
 }
 
 export interface ICategory {
@@ -163,6 +228,12 @@ export interface IModel {
   onlyDate?: boolean,
   queryRangeId?: string,
   onlyDateRange?: boolean,
+  /**
+   * Optional minimum time span that a range import must cover, as a Grafana duration string
+   * (e.g. "17d", "12h", "2w"). Only applies to range imports (stop - start); single instant
+   * imports and CSV are not affected. Undefined or empty means no limit; invalid values are ignored.
+   */
+  minImportRange?: string,
   tags: ITag[],
   preprocess?: string,
   scaler?: IScaler,
@@ -182,12 +253,21 @@ export interface IModel {
   isListValues: boolean,
   isTransposeList: boolean,
   realValueIfOne?: boolean
+  /** Kind of model. When missing it is treated as `ModelType.SingleInstant` (saved panels predate this field). */
+  modelType?: ModelType
+  /** Time series models only: name of the time column in the query (or the time field of the frame). */
+  columnTime?: string
 }
 
 export interface IFormat {
   id: string,
   input: string,
   output: string
+  /**
+   * Time series models only: how input timestamps are serialized.
+   * `'iso'` (default), `'epoch_s'`, `'epoch_ms'`, or any moment pattern such as `YYYY-MM-DD HH:mm:ssZ`.
+   */
+  timeFormat?: TimeFormatPreset | string
 }
 
 export interface IDynamicField {

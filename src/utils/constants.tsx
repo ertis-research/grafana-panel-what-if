@@ -11,6 +11,10 @@ export const varEachInputEnd = '$end-each'
 export const varEachTag = '$tag-each'
 export const varEachTagEnd = '$tag-end-each'
 export const variableOutput = '$output'
+// Time series models only
+export const varTimestamps = '$timestamps'
+export const varTime = '$time'
+export const variableOutputTime = '$output-time'
 export const idDefault = 'basic_defaultData'
 export const idNew = 'basic_newValue'
 
@@ -78,7 +82,16 @@ export const IntervalModeOptions = (messages:ILocalization) => {
     ]
 }*/
 
-export const ImportDataOptions = (messages: ILocalization, hasRange = false) => {
+export const ImportDataOptions = (messages: ILocalization, hasRange = false, isTimeSeries = false) => {
+    // Time series are always imported from a range (or the dashboard time range) or from a CSV
+    if (isTimeSeries) {
+        return [
+            { label: messages._panel._step2.setRangeTime, value: ImportDataEnum.DATETIME_RANGE },
+            { label: 'CSV', value: ImportDataEnum.EXCEL },
+            { label: messages._panel._step2.variablesGrafana, value: ImportDataEnum.DATETIME_VARIABLE_GRAFANA }
+        ]
+    }
+
     let res = [{ label: messages._panel._step2.setDatetime, value: ImportDataEnum.DATETIME_SET}]
 
     if (hasRange) {

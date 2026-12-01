@@ -1,5 +1,5 @@
 import { messages_en } from "./localization/en";
-import { FormatTags, IContext, IDataCollection, IFormat, IModel, IInterval, ITag, Language, Method, IntervalTypeEnum, IExtraCalc, Calc, ExtraCalcFormat, WhenApplyEnum, IDynamicField, TypeDynamicField, LogLevelPanel, IECTagIter } from "./types";
+import { FormatTags, IContext, IDataCollection, IFormat, IModel, IInterval, ITag, Language, Method, IntervalTypeEnum, IExtraCalc, Calc, ExtraCalcFormat, WhenApplyEnum, IDynamicField, TypeDynamicField, LogLevelPanel, IECTagIter, ModelType } from "./types";
 
 export const PreprocessCodeDefault = "console.log('Preprocess')"
 
@@ -7,6 +7,7 @@ export const FormatDefault: IFormat = {
     id: "",
     input: "",
     output: ""
+    // timeFormat is optional: when undefined, time series models send ISO 8601 timestamps
 }
 
 export const DynamicFieldDefault: IDynamicField = {
@@ -63,7 +64,8 @@ export const ModelDefault: IModel = {
     columnValueExtraInfo: "",
     isListValues: false,
     isTransposeList: false,
-    realValueIfOne: false
+    realValueIfOne: false,
+    modelType: ModelType.SingleInstant
 }
 
 export const TagDefault: ITag = {

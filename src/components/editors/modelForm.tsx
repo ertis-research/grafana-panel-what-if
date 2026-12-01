@@ -1,9 +1,9 @@
 import React, { ChangeEvent, useEffect, useState } from 'react'
 import { AppEvents, SelectableValue, StandardEditorContext } from "@grafana/data";
-import { FormatTags, IExtraCalc, IFormat, IModel, IModelConnection, ISelect, ITag } from 'utils/types';
-import { Alert, Button, Checkbox, CodeEditor, ConfirmButton, ControlledCollapse, Form, FormAPI, HorizontalGroup, InlineField, Input, InputControl, MultiSelect, Select, useTheme2 } from '@grafana/ui';
+import { FormatTags, IExtraCalc, IFormat, IModel, IModelConnection, ISelect, ITag, ModelType } from 'utils/types';
+import { Alert, Button, Checkbox, CodeEditor, ConfirmButton, ControlledCollapse, Form, FormAPI, HorizontalGroup, InlineField, Input, InputControl, MultiSelect, RadioButtonGroup, Select, useTheme2 } from '@grafana/ui';
 import { ModelConnectionDefault, ModelDefault } from 'utils/default';
-import { dataFrameToOptions, enumToSelect, extraCalcToOptions, formatsToOptions } from 'utils/utils'
+import { dataFrameToOptions, enumToSelect, extraCalcToOptions, formatsToOptions, getMessagesByLanguage, isTimeSeriesModel, parseDurationToMs } from 'utils/utils'
 import { TagsForm } from './tagsForm';
 import { Mode } from 'utils/constants';
 import { css } from '@emotion/css';
@@ -24,6 +24,11 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
 
     const OptionsVariable: ISelect[] = getOptionsVariable(getTemplateSrv())
     const OptionsFormatTags: ISelect[] = enumToSelect(FormatTags)
+    const editorMessages = getMessagesByLanguage(context.options.language)._editors
+    const modelTypeOptions: Array<SelectableValue<ModelType>> = [
+        { label: editorMessages.modelTypeSingleInstant, value: ModelType.SingleInstant },
+        { label: editorMessages.modelTypeTimeSeries, value: ModelType.TimeSeries }
+    ]
 
     const [rnd, setRnd] = useState<number>()
     const [currentModel, setCurrentModel] = useState<IModel>(ModelDefault)
@@ -87,6 +92,15 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
         })
     }
 
+    // Fields that do not apply to the selected model type are only hidden: their values are kept in
+    // currentModel so switching back to single instant does not lose any configuration.
+    const handleOnChangeModelType = (modelType: ModelType) => {
+        setCurrentModel({
+            ...currentModel,
+            modelType: modelType
+        })
+    }
+
     const handleOnChangeModelCheckBox = (key: string) => {
         let k = key as keyof IModel
         setCurrentModel({
@@ -115,6 +129,7 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
             formatTags: selectedQuotesListItems?.value,
             format: selectedFormat?.value,
             extraCalc: extraCalcsData,
+            minImportRange: (currentModel.minImportRange ?? "").trim() !== "" ? currentModel.minImportRange?.trim() : undefined,
             preprocess: code,
             method: undefined,
             url: undefined,
@@ -236,12 +251,28 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
         }
     }
 
+    const isTimeSeries = isTimeSeriesModel(currentModel)
+    const startVarClashes = selectedVarTimeStart !== undefined && (checkVariableIsInvalid(selectedVarTimeStart, selectedVarTags) || checkVariableIsInvalid(selectedVarTimeStart, selectedVarTime))
+    const startVarError = startVarClashes ? "Variables have to be different" : editorMessages.requiredForTimeSeries
+    const startVarInvalid = startVarClashes || (isTimeSeries && selectedVarTimeStart?.value === undefined)
+
+    const minImportRangeInvalid = (currentModel.minImportRange ?? "").trim() !== "" && parseDurationToMs(currentModel.minImportRange) === undefined
+
     return <div>
         {buttonEdit()}
 
         <Form id={"modelForm" + rnd} onSubmit={handleOnSubmitAddModel} maxWidth="none">{({ register, errors, control }: FormAPI<any>) => {
             return (
                 <div>
+                    <InlineField label={editorMessages.modelType} labelWidth={10} disabled={disabled} grow>
+                        <RadioButtonGroup
+                            options={modelTypeOptions}
+                            value={currentModel.modelType ?? ModelType.SingleInstant}
+                            onChange={handleOnChangeModelType}
+                            disabled={disabled}
+                        />
+                    </InlineField>
+                    {isTimeSeries && <Alert title="Info" severity='info'>{editorMessages.timeSeriesRequiredNote}</Alert>}
                     <InlineField label="ID" labelWidth={10} required disabled={disabled} grow>
                         <Input {...register("id")} value={currentModel.id} disabled={disabled} onChange={handleOnChangeModel} required />
                     </InlineField>
@@ -269,7 +300,7 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
                     <InlineField label="Decimals" labelWidth={10} disabled={disabled} grow>
                         <Input {...register("decimals")} disabled={disabled} value={currentModel.decimals} onChange={handleOnChangeModel} type='number' />
                     </InlineField>
-                    <InlineField label="Extra calculation" labelWidth={15} disabled={disabled} grow>
+                    {!isTimeSeries && <InlineField label="Extra calculation" labelWidth={15} disabled={disabled} grow>
                         <InputControl
                             render={({ field }) =>
                                 <MultiSelect
@@ -284,10 +315,10 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
                             control={control}
                             name="extraCalcs"
                         />
-                    </InlineField>
-                    <InlineField label="Show abs values in plot if only one value is available" labelWidth={43} disabled={disabled} grow style={{ display: 'flex', alignItems: 'center' }}>
+                    </InlineField>}
+                    {!isTimeSeries && <InlineField label="Show abs values in plot if only one value is available" labelWidth={43} disabled={disabled} grow style={{ display: 'flex', alignItems: 'center' }}>
                         <Checkbox {...register("realValueIfOne")} disabled={disabled} value={currentModel.realValueIfOne} onChange={() => handleOnChangeModelCheckBox('realValueIfOne')} />
-                    </InlineField>
+                    </InlineField>}
                     <ControlledCollapse label="Model queries" isOpen={false} className={css({ color: useTheme2().colors.text.primary })}>
                         <p style={{ marginBottom: '5px', marginTop: '5px' }}>Variables</p>
                         <InlineField label="Time variable" labelWidth={20} required disabled={disabled} grow invalid={checkVariableIsInvalid(selectedVarTime, selectedVarTags)} error={"Variables have to be different"}>
@@ -352,24 +383,28 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
                                 name="query"
                             />
                         </InlineField>
-                        <InlineField label="Select date only" labelWidth={20} disabled={disabled} grow style={{ display: 'flex', alignItems: 'center' }}>
+                        {isTimeSeries && <InlineField label={editorMessages.timeColumn} labelWidth={20} grow disabled={disabled} tooltip={editorMessages.timeColumnTooltip}>
+                            <Input {...register("columnTime")} disabled={disabled} value={currentModel.columnTime ?? ""} onChange={handleOnChangeModel} />
+                        </InlineField>}
+                        {!isTimeSeries && <InlineField label="Select date only" labelWidth={20} disabled={disabled} grow style={{ display: 'flex', alignItems: 'center' }}>
                             <Checkbox {...register("onlyDate")} disabled={disabled} value={currentModel.onlyDate} onChange={() => handleOnChangeModelCheckBox('onlyDate')} />
+                        </InlineField>}
+                        {/* Time series: a long format needs the tags column, a wide format (one column per tag) leaves it empty */}
+                        <InlineField label="Tags column" labelWidth={20} grow disabled={disabled} required={!isTimeSeries}>
+                            <Input {...register("columnTag")} disabled={disabled} required={!isTimeSeries} value={currentModel.columnTag} onChange={handleOnChangeModel} />
                         </InlineField>
-                        <InlineField label="Tags column" labelWidth={20} grow disabled={disabled} required>
-                            <Input {...register("columnTag")} disabled={disabled} required value={currentModel.columnTag} onChange={handleOnChangeModel} />
+                        <InlineField label="Values column" labelWidth={20} grow disabled={disabled} required={!isTimeSeries}>
+                            <Input {...register("columnValue")} disabled={disabled} required={!isTimeSeries} value={currentModel.columnValue} onChange={handleOnChangeModel} />
                         </InlineField>
-                        <InlineField label="Values column" labelWidth={20} grow disabled={disabled} required>
-                            <Input {...register("columnValue")} disabled={disabled} required value={currentModel.columnValue} onChange={handleOnChangeModel} />
-                        </InlineField>
-                        <InlineField label="Returns a list of values" labelWidth={20} disabled={disabled} grow style={{ display: 'flex', alignItems: 'center' }}>
+                        {!isTimeSeries && <InlineField label="Returns a list of values" labelWidth={20} disabled={disabled} grow style={{ display: 'flex', alignItems: 'center' }}>
                             <Checkbox {...register("listValues")} disabled={disabled} value={currentModel.isListValues} onChange={() => handleOnChangeModelCheckBox('isListValues')} />
-                        </InlineField>
-                        <InlineField label="Transpose values table" labelWidth={20} disabled={disabled || !currentModel.isListValues} grow style={{ display: 'flex', alignItems: 'center' }}>
+                        </InlineField>}
+                        {!isTimeSeries && <InlineField label="Transpose values table" labelWidth={20} disabled={disabled || !currentModel.isListValues} grow style={{ display: 'flex', alignItems: 'center' }}>
                             <Checkbox {...register("transposeList")} disabled={disabled || !currentModel.isListValues} value={currentModel.isTransposeList} onChange={() => handleOnChangeModelCheckBox('isTransposeList')} />
-                        </InlineField>
-                        <InlineField label="Fixed number of values" labelWidth={20} disabled={disabled || !currentModel.isListValues} grow>
+                        </InlineField>}
+                        {!isTimeSeries && <InlineField label="Fixed number of values" labelWidth={20} disabled={disabled || !currentModel.isListValues} grow>
                             <Input {...register("numberOfValues")} disabled={disabled || !currentModel.isListValues} value={currentModel.numberOfValues} onChange={handleOnChangeModel} type='number' />
-                        </InlineField>
+                        </InlineField>}
                         <p style={{ marginBottom: '5px', marginTop: '15px' }}>Extra info query</p>
                         <InlineField label="Extra info" labelWidth={20} disabled={disabled} grow>
                             <InputControl
@@ -398,7 +433,7 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
                         <Alert title="Info" severity='info'>
                             The <b>stop</b> variable of the range corresponds to the time variable selected above. The configuration of the range query is considered to be the same as the main data import query.
                         </Alert>
-                        <InlineField label="Query" labelWidth={20} disabled={disabled} grow>
+                        <InlineField label="Query" labelWidth={20} disabled={disabled} grow required={isTimeSeries} invalid={isTimeSeries && selectedQueryRange?.value === undefined} error={editorMessages.requiredForTimeSeries}>
                             <InputControl
                                 render={({ field }) =>
                                     <Select
@@ -413,7 +448,7 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
                                 name="queryRange"
                             />
                         </InlineField>
-                        <InlineField label="Start datetime variable" labelWidth={20} disabled={disabled} grow invalid={selectedVarTimeStart !== undefined && (checkVariableIsInvalid(selectedVarTimeStart, selectedVarTags) || checkVariableIsInvalid(selectedVarTimeStart, selectedVarTime))} error={"Variables have to be different"}>
+                        <InlineField label="Start datetime variable" labelWidth={20} disabled={disabled} grow required={isTimeSeries} invalid={startVarInvalid} error={startVarError}>
                             <InputControl
                                 render={({ field }) =>
                                     <Select
@@ -430,6 +465,9 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
                         </InlineField>
                         <InlineField label="Select date only" labelWidth={20} disabled={disabled} grow style={{ display: 'flex', alignItems: 'center' }}>
                             <Checkbox {...register("onlyDateRange")} disabled={disabled} value={currentModel.onlyDateRange} onChange={() => handleOnChangeModelCheckBox('onlyDateRange')} />
+                        </InlineField>
+                        <InlineField label={editorMessages.minImportRange} tooltip={editorMessages.minImportRangeTooltip} labelWidth={20} disabled={disabled} grow invalid={minImportRangeInvalid} error={editorMessages.minImportRangeInvalid}>
+                            <Input {...register("minImportRange")} disabled={disabled} value={currentModel.minImportRange ?? ""} placeholder={editorMessages.minImportRangePlaceholder} onChange={handleOnChangeModel} />
                         </InlineField>
                     </ControlledCollapse>
                     <ControlledCollapse label="Connections with model" collapsible isOpen={false} className={css({ color: useTheme2().colors.text.primary })}>

@@ -1,14 +1,14 @@
-import { Button, DatePickerWithInput, InlineLabel, Select, TimeOfDayPicker, useTheme2, VerticalGroup } from '@grafana/ui'
+import { Alert, Button, DatePickerWithInput, InlineLabel, Select, TimeOfDayPicker, useTheme2, VerticalGroup } from '@grafana/ui'
 import React, { FormEvent, useContext, useEffect, useState } from 'react'
-import { Context, dateTimeLocalToString, dateTimeToString, dateTimeToTimestamp, dateToString, disabledByJS, futureDate } from 'utils/utils'
+import { Context, dateTimeLocalToString, dateTimeToString, dateTimeToTimestamp, dateToString, disabledByJS, formatDurationMs, futureDate, isTimeSeriesModel, parseDurationToMs } from 'utils/utils'
 import { IData, IDataCollection, IInterval, IModel } from 'utils/types'
-import { getArrayOfData, getExtraInfo, saveVariableValue } from 'utils/datasources/grafana'
+import { getArrayOfData, getExtraInfo, getTimeSeriesFromQuery, saveVariableValue } from 'utils/datasources/grafana'
 import { AppEvents, DataQueryError, dateTime, DateTime, EventBus, LoadingState, PanelData, SelectableValue } from '@grafana/data'
 import Papa, { ParseError } from 'papaparse'
 import { DefaultImportData, ImportDataEnum, ImportDataOptions, Steps, VariablesGrafanaOptions } from 'utils/constants'
 import { IntervalDefault, ModelDefault } from 'utils/default'
 import { getAppEvents, locationService } from '@grafana/runtime'
-import { CSVtoData, getDateTimeCSV, getIntervalCSV } from 'utils/datasources/csv'
+import { CSVtoData, csvTimeSeriesToData, getDateTimeCSV, getIntervalCSV } from 'utils/datasources/csv'
 import log from 'utils/logger'
 
 interface Props {
@@ -39,10 +39,33 @@ export const ImportData: React.FC<Props> = ({ model, collections, addCollection,
     const [disabled, setDisabled] = useState(true)
     const [disabledButton, setDisabledButton] = useState(true)
     const [hasToSaveNewData, setHasToSaveNewData] = useState<DateTime | undefined>(undefined)
+    // Time series only: start of the range being imported (it can come from the dashboard time instead of the pickers)
+    const [timeSeriesRangeStart, setTimeSeriesRangeStart] = useState<DateTime | undefined>(undefined)
 
     const hasRange = model !== undefined && model.varTimeStart !== undefined && model.queryRangeId !== undefined
+    const isTimeSeries = isTimeSeriesModel(model)
 
-    const addCollectionWithName = (key: string, name: string, from: string, data: IData[], dTime?: DateTime, int?: IInterval, extraInfo?: any, dTimeStart?: DateTime) => {
+    // Optional minimum span for range imports. All the related logic is gated on it being configured and valid.
+    const minRangeMs = parseDurationToMs(model?.minImportRange)
+    const isRangeMode = mode.value === ImportDataEnum.DATETIME_RANGE || (isTimeSeries && mode.value === ImportDataEnum.DATETIME_VARIABLE_GRAFANA)
+    let rangeToValidate: { start: DateTime, stop: DateTime } | undefined = undefined
+    if (minRangeMs !== undefined && isRangeMode) {
+        if (mode.value === ImportDataEnum.DATETIME_RANGE) {
+            rangeToValidate = { start: dateTimeInputStart, stop: dateTimeInput }
+        } else {
+            const [dashboardFrom, dashboardTo] = VariablesGrafanaOptions(context.replaceVariables)
+            rangeToValidate = { start: dashboardFrom.value, stop: dashboardTo.value }
+        }
+    }
+    const selectedRangeMs = rangeToValidate !== undefined ? rangeToValidate.stop.valueOf() - rangeToValidate.start.valueOf() : undefined
+    const rangeTooShort = minRangeMs !== undefined && selectedRangeMs !== undefined && selectedRangeMs < minRangeMs
+    const rangeTooShortMessage = rangeTooShort
+        ? context.messages._panel._step2.rangeTooShort
+            .replace("{selected}", formatDurationMs(Math.max(selectedRangeMs, 0)))
+            .replace("{minimum}", model?.minImportRange?.trim() ?? "")
+        : undefined
+
+    const addCollectionWithName = (key: string, name: string, from: string, data: IData[], dTime?: DateTime, int?: IInterval, extraInfo?: any, dTimeStart?: DateTime, timestamps?: number[]) => {
         log.info(`[Import data] Adding new data collection from source: ${from}`);
 
         let rep = collections.filter((col: IDataCollection) => col.id.includes(key)).length
@@ -61,7 +84,8 @@ export const ImportData: React.FC<Props> = ({ model, collections, addCollection,
             dateTimeStart: dTimeStart,
             interval: (int !== undefined) ? int : IntervalDefault,
             data: data,
-            extraInfo: extraInfo
+            extraInfo: extraInfo,
+            ...(timestamps !== undefined ? { timestamps: timestamps } : {})
         })
 
         log.info(`[Import data] Collection added successfully: ${id}`);
@@ -93,6 +117,15 @@ export const ImportData: React.FC<Props> = ({ model, collections, addCollection,
         log.info("[Import data] Importing data from a DateTime range.");
         log.debug("[Import data] Range start:", start?.toISOString(), "Range stop:", stop?.toISOString());
 
+        if (minRangeMs !== undefined && stop.valueOf() - start.valueOf() < minRangeMs) {
+            log.warn(`[Import data] Range import blocked: shorter than the model minimum (${model?.minImportRange}).`);
+            getAppEvents().publish({
+                type: AppEvents.alertWarning.name,
+                payload: [rangeTooShortMessage ?? context.messages._panel._step2.rangeTooShort]
+            })
+            return
+        }
+
         if (model !== undefined && model.varTimeStart !== undefined) {
             const startStr = (model.onlyDateRange) ? dateToString(start.toDate()) : dateTimeToString(start)
             const stopStr = (model.onlyDateRange) ? dateToString(stop.toDate()) : dateTimeToString(stop)
@@ -103,6 +136,33 @@ export const ImportData: React.FC<Props> = ({ model, collections, addCollection,
             log.info(`[Import data] Variables updated for range: start='${startStr}', stop='${stopStr}'`);
         } else {
             log.warn("[Import data] Skipping range import — model or varTimeStart is undefined.");
+        }
+    }
+
+    // Time series: the query is always the range one, so the dashboard time range maps to start/stop variables
+    const importTimeSeriesFromRange = (start: DateTime, stop: DateTime) => {
+        log.info("[Import data] Importing time series from a DateTime range.");
+        setTimeSeriesRangeStart(start)
+        importDataFromDateTimeRange(start, stop)
+    }
+
+    const importTimeSeriesFromDashboardRange = () => {
+        const [from, to] = VariablesGrafanaOptions(context.replaceVariables)
+        importTimeSeriesFromRange(from.value, to.value)
+    }
+
+    const importTimeSeriesFromCSV = (file: File, rows: string[][], currentModel: IModel) => {
+        const series = csvTimeSeriesToData(rows, currentModel)
+        log.debug("[Import data] Time series CSV conversion complete:", { tags: series.data.length, points: series.timestamps.length });
+        if (series.data.length > 0 && series.timestamps.length > 0) {
+            addCollectionWithName(file.name, file.name, "CSV", series.data, undefined, undefined, undefined, undefined, series.timestamps)
+            setFileCSV(file)
+        } else {
+            log.warn("[Import data] No valid time series found in CSV.");
+            getAppEvents().publish({
+                type: AppEvents.alertError.name,
+                payload: [context.messages._panel._step2.alertCSVnoData]
+            })
         }
     }
 
@@ -123,6 +183,10 @@ export const ImportData: React.FC<Props> = ({ model, collections, addCollection,
                             payload: [e.type + ": " + e.code, e.message + ((e.row !== undefined) ? " (Row: " + e.row + ")" : "")]
                         })
                     })
+                    if (isTimeSeries) {
+                        importTimeSeriesFromCSV(fileCSV, d, model)
+                        return
+                    }
                     const dt = getDateTimeCSV(d)
                     const data = CSVtoData(d, model)
                     const name = fileCSV.name + ((dt !== undefined) ? " (" + dateTimeLocalToString(dt) + ")" : "")
@@ -183,6 +247,16 @@ export const ImportData: React.FC<Props> = ({ model, collections, addCollection,
     }
 
     const handleOnClickAddData = () => {
+        if (isTimeSeries) {
+            if (mode.value === ImportDataEnum.DATETIME_VARIABLE_GRAFANA) {
+                importTimeSeriesFromDashboardRange()
+                return
+            }
+            if (mode.value === ImportDataEnum.DATETIME_RANGE) {
+                importTimeSeriesFromRange(dateTimeInputStart, dateTimeInput)
+                return
+            }
+        }
         switch (mode.value) {
             case ImportDataEnum.EXCEL:
                 importDataFromCSV()
@@ -214,12 +288,20 @@ export const ImportData: React.FC<Props> = ({ model, collections, addCollection,
             if (!newDisabled) newDisabledButton = !(
                 (mode.value === ImportDataEnum.EXCEL && fileCSV !== undefined) ||
                 (mode.value === ImportDataEnum.DATETIME_VARIABLE_GRAFANA && selectedGrafanaVariable && selectedGrafanaVariable.value !== undefined) ||
+                (isTimeSeries && hasRange && mode.value === ImportDataEnum.DATETIME_VARIABLE_GRAFANA) ||
                 (mode.value === ImportDataEnum.DATETIME_RANGE && dateTimeInput !== undefined && dateTimeInputStart !== undefined && dateTimeInputStart.isBefore(dateTimeInput)) && !dateTimeInputStart.isSame(dateTimeInput) ||
                 (mode.value === ImportDataEnum.DATETIME_SET && dateTimeInput !== undefined))
         }
         setDisabled(newDisabled)
-        setDisabledButton(newDisabledButton)
-    }, [context.actualStep, fileCSV, dateTimeInput, dateTimeInputStart, mode, selectedGrafanaVariable])
+        setDisabledButton(newDisabledButton || rangeTooShort)
+    }, [context.actualStep, fileCSV, dateTimeInput, dateTimeInputStart, mode, selectedGrafanaVariable, isTimeSeries, hasRange, rangeTooShort])
+
+    // Time series models cannot be imported from a single instant: start from the range option
+    useEffect(() => {
+        if (isTimeSeries && mode.value === ImportDataEnum.DATETIME_SET) {
+            setMode(ImportDataOptions(context.messages, hasRange, true)[0])
+        }
+    }, [isTimeSeries])
 
     useEffect(() => {
         disabledByJS(disabled, idDateTimeSet, document)
@@ -252,7 +334,7 @@ export const ImportData: React.FC<Props> = ({ model, collections, addCollection,
         });
 
         if (hasToSaveNewData !== undefined
-            && (hasToSaveNewData === dateTimeInput || (selectedGrafanaVariable && hasToSaveNewData === selectedGrafanaVariable.value))
+            && (hasToSaveNewData === dateTimeInput || (selectedGrafanaVariable && hasToSaveNewData === selectedGrafanaVariable.value) || isTimeSeries)
             && model !== undefined
             && (data.state === LoadingState.Done || data.state === LoadingState.Error)) {
 
@@ -269,8 +351,25 @@ export const ImportData: React.FC<Props> = ({ model, collections, addCollection,
                 let text = "DateTime"
                 let key = dateTimeToTimestamp(hasToSaveNewData).toString()
                 let dtStart: DateTime | undefined = undefined
+                let timestamps: number[] | undefined = undefined
+                let timeSeriesError: string | undefined = undefined
 
-                if (mode.value === ImportDataEnum.DATETIME_RANGE && model.queryRangeId) {
+                if (isTimeSeries && model.queryRangeId) {
+                    log.debug("[Import data] Processing as time series range.");
+                    const start = timeSeriesRangeStart ?? dateTimeInputStart
+                    try {
+                        const series = getTimeSeriesFromQuery(data, model.queryRangeId, model)
+                        arrayData = series.data
+                        timestamps = series.timestamps
+                    } catch (error) {
+                        timeSeriesError = error instanceof Error ? error.message : String(error)
+                        log.error("[Import data] Time series extraction failed:", error);
+                    }
+                    name = ((model.onlyDateRange) ? dateToString(start.toDate()) : dateTimeLocalToString(start)) + " to " + name
+                    text = text + " range"
+                    dtStart = start
+                    key = dateTimeToTimestamp(start).toString() + "+" + key
+                } else if (mode.value === ImportDataEnum.DATETIME_RANGE && model.queryRangeId) {
                     log.debug("[Import data] Processing as DATETIME_RANGE.");
                     arrayData = getArrayOfData(data, model.queryRangeId, fieldTag, model.isListValues, model.numberOfValues)
                     name = ((model.onlyDateRange) ? dateToString(dateTimeInputStart.toDate()) : dateTimeLocalToString(dateTimeInputStart)) + " to " + name
@@ -289,13 +388,15 @@ export const ImportData: React.FC<Props> = ({ model, collections, addCollection,
 
                 if (arrayData.length > 0) {
                     log.info(`[Import data] Successfully extracted ${arrayData.length} data points. Adding to collection with key: ${key}`);
-                    addCollectionWithName(key, name, text, arrayData, hasToSaveNewData, IntervalDefault, extraInfo, dtStart)
+                    addCollectionWithName(key, name, text, arrayData, hasToSaveNewData, IntervalDefault, extraInfo, dtStart, timestamps)
                 } else {
                     log.warn("[Import data] Data state was 'Done' but no data points were extracted. Publishing 'no data' alert.");
                     const appEvents = getAppEvents();
                     appEvents.publish({
                         type: AppEvents.alertError.name,
-                        payload: [context.messages._panel._step2.alertDateTimenoData]
+                        payload: (timeSeriesError !== undefined)
+                            ? [context.messages._panel._step2.alertTimeSeriesError + timeSeriesError]
+                            : [context.messages._panel._step2.alertDateTimenoData]
                     })
                 }
             } else {
@@ -359,17 +460,23 @@ export const ImportData: React.FC<Props> = ({ model, collections, addCollection,
         </div>
     </div>
 
+    // Limit the pickers so the minimum span can be reached; without the option they keep the original limits.
+    // Both are capped by "now" so the pickers never get an impossible window (the warning covers that case).
+    const now = new Date()
+    const startPickerMaxDate = minRangeMs !== undefined ? new Date(Math.min(now.getTime(), dateTimeInput.valueOf() - minRangeMs)) : now
+    const stopPickerMinDate = minRangeMs !== undefined ? new Date(Math.min(now.getTime(), dateTimeInputStart.valueOf() + minRangeMs)) : undefined
+
     const ImportDatetimeRange = <div style={{ width: '100%', display: 'flex' }}>
         <div style={{ width: '50%' }}>
             <InlineLabel transparent style={{ justifyContent: 'center' }}>{context.messages._panel._step2.startRange}</InlineLabel>
-            <DatePickerWithInput onChange={(d) => handleOnChangeDate(d, dateTimeInputStart, setDateTimeInputStart)} value={dateTimeInputStart?.toDate()} maxDate={new Date()} disabled={disabled} className='fullWidth' closeOnSelect />
+            <DatePickerWithInput onChange={(d) => handleOnChangeDate(d, dateTimeInputStart, setDateTimeInputStart)} value={dateTimeInputStart?.toDate()} maxDate={startPickerMaxDate} disabled={disabled} className='fullWidth' closeOnSelect />
             <div className='timePicker fullWidth' style={{ marginTop: '8px' }} hidden={model?.onlyDateRange || disabled}>
                 <TimeOfDayPicker onChange={(d) => handleOnChangeTime(d, dateTimeInputStart, setDateTimeInputStart)} showSeconds={false} value={dateTimeInputStart.local()} size='auto' disabled={disabled} />
             </div>
         </div>
         <div style={{ width: '50%' }}>
             <InlineLabel transparent style={{ justifyContent: 'center' }}>{context.messages._panel._step2.stopRange}</InlineLabel>
-            <DatePickerWithInput onChange={(d) => handleOnChangeDate(d, dateTimeInput, setDateTimeInput)} value={dateTimeInput?.toDate()} maxDate={new Date()} disabled={disabled} className='fullWidth' closeOnSelect />
+            <DatePickerWithInput onChange={(d) => handleOnChangeDate(d, dateTimeInput, setDateTimeInput)} value={dateTimeInput?.toDate()} minDate={stopPickerMinDate} maxDate={new Date()} disabled={disabled} className='fullWidth' closeOnSelect />
             <div className='timePicker fullWidth' style={{ marginTop: '8px' }} hidden={model?.onlyDateRange || disabled}>
                 <TimeOfDayPicker onChange={(d) => handleOnChangeTime(d, dateTimeInput, setDateTimeInput)} showSeconds={false} value={dateTimeInput.local()} size='auto' disabled={disabled} />
             </div>
@@ -385,6 +492,8 @@ export const ImportData: React.FC<Props> = ({ model, collections, addCollection,
             className='fullWidth'
         />
 
+    const ImportDashboardRange = <p style={{ color: theme.colors.text.secondary }}>{context.messages._panel._step2.dashboardRangeInfo}</p>
+
     const importConfiguration = () => {
         if (mode && mode.value) {
             switch (mode.value) {
@@ -398,7 +507,7 @@ export const ImportData: React.FC<Props> = ({ model, collections, addCollection,
                     return ImportDatetimeRange
 
                 case ImportDataEnum.DATETIME_VARIABLE_GRAFANA:
-                    return ImportDatetimeVarGrafana
+                    return (isTimeSeries) ? ImportDashboardRange : ImportDatetimeVarGrafana
 
                 case ImportDataEnum.DATETIME_QUERY:
                     return <div></div>
@@ -412,12 +521,15 @@ export const ImportData: React.FC<Props> = ({ model, collections, addCollection,
         <h4>{context.messages._panel._step2.importData}</h4>
         <VerticalGroup justify='center'>
             <Select
-                options={ImportDataOptions(context.messages, hasRange)}
+                options={ImportDataOptions(context.messages, hasRange, isTimeSeries)}
                 value={mode}
                 onChange={(v) => setMode(v)}
                 disabled={disabled}
             />
             {importConfiguration()}
+            {rangeTooShortMessage !== undefined && <div style={{ width: '100%' }}>
+                <Alert title={rangeTooShortMessage} severity='warning' topSpacing={0} bottomSpacing={0} />
+            </div>}
             <Button fullWidth disabled={disabledButton || hasToSaveNewData !== undefined} icon={(hasToSaveNewData !== undefined) ? 'fa fa-spinner' : undefined} onClick={handleOnClickAddData}>{context.messages._panel._step2.addData}</Button>
         </VerticalGroup>
     </div>

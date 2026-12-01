@@ -1,6 +1,6 @@
-import { DataFrame, PanelData, TypedVariableModel, dateTime } from "@grafana/data"
+import { DataFrame, Field, FieldType, PanelData, TypedVariableModel, dateTime } from "@grafana/data"
 import { LocationService, TemplateSrv } from "@grafana/runtime"
-import { IData, ISelect } from "../types"
+import { IData, IModel, ISelect } from "../types"
 import moment from "moment"
 import { getMean } from "utils/utils"
 import log from "utils/logger"
@@ -130,6 +130,151 @@ export const getArrayOfData = (data: PanelData, idQuery: string, fieldTag: strin
     log.debug("[getArrayOfData] Final data array:", res);
 
     return res
+}
+
+/** Reads the value at `idx` regardless of whether the Grafana version exposes the field values as an array or a Vector. */
+const getFieldValue = (field: Field, idx: number): unknown => {
+    const values = field.values as unknown
+    return Array.isArray(values) ? values[idx] : (values as { get: (i: number) => unknown }).get(idx)
+}
+
+/**
+ * Converts a time cell to epoch ms. Numbers are already epoch ms (Grafana convention);
+ * strings are parsed with Grafana's `dateTime`. Returns undefined when it cannot be parsed.
+ */
+const parseTimeToEpochMs = (value: unknown): number | undefined => {
+    if (typeof value === 'number') return Number.isFinite(value) ? value : undefined
+    if (typeof value === 'string' || value instanceof Date) {
+        const parsed = dateTime(value)
+        return parsed.isValid() ? parsed.valueOf() : undefined
+    }
+    return undefined
+}
+
+const toFiniteNumber = (value: unknown): number | undefined => {
+    if (value === null || value === undefined || value === '') return undefined
+    const num = Number(value)
+    return Number.isFinite(num) ? num : undefined
+}
+
+/**
+ * Extracts a multivariate time series from a Grafana query result.
+ *
+ * - Long format (`model.columnTag` set): one row per (time, tag, value).
+ * - Wide format (`model.columnTag` empty): one column per tag, named as the tag id.
+ *
+ * All tags share a single time axis (sorted union of timestamps). Gaps are forward-filled and then
+ * back-filled so every line has the same length, which is what the models expect.
+ * Only the tags configured in the model are kept.
+ *
+ * @throws Error when the time column cannot be found in the query result.
+ */
+export const getTimeSeriesFromQuery = (data: PanelData, refId: string, model: IModel): { timestamps: number[]; data: IData[] } => {
+    log.info("[getTimeSeriesFromQuery] Starting to extract time series", { refId, long: Boolean(model.columnTag) });
+
+    const empty = { timestamps: [] as number[], data: [] as IData[] }
+    const frames: DataFrame[] = data.series.filter((serie) => serie.refId === refId)
+    if (frames.length === 0) {
+        log.warn(`[getTimeSeriesFromQuery] No series found with refId=${refId}`);
+        return empty
+    }
+
+    const modelTagIds = new Set(model.tags.map((tag) => tag.id))
+    const valuesByTag = new Map<string, Map<number, number>>()
+    const allTimestamps = new Set<number>()
+    let skippedRows = 0
+
+    const storePoint = (tagId: string, time: number, value: number) => {
+        if (!modelTagIds.has(tagId)) return
+        allTimestamps.add(time)
+        const points = valuesByTag.get(tagId) ?? new Map<number, number>()
+        points.set(time, value)
+        valuesByTag.set(tagId, points)
+    }
+
+    frames.forEach((frame) => {
+        const timeField = model.columnTime
+            ? frame.fields.find((field) => field.name === model.columnTime)
+            : frame.fields.find((field) => field.type === FieldType.time)
+        if (!timeField) {
+            throw new Error(`Time column '${model.columnTime ?? '(first time field)'}' not found in query '${refId}'`)
+        }
+
+        if (model.columnTag) {
+            const tagField = frame.fields.find((field) => field.name === model.columnTag)
+            if (!tagField) {
+                throw new Error(`Tags column '${model.columnTag}' not found in query '${refId}'`)
+            }
+            const valueField = model.columnValue
+                ? frame.fields.find((field) => field.name === model.columnValue)
+                : frame.fields.find((field) => field.type === FieldType.number && field !== timeField && field !== tagField)
+            if (!valueField) {
+                throw new Error(`Values column '${model.columnValue ?? '(first numeric field)'}' not found in query '${refId}'`)
+            }
+            for (let idx = 0; idx < timeField.values.length; idx++) {
+                const time = parseTimeToEpochMs(getFieldValue(timeField, idx))
+                const value = toFiniteNumber(getFieldValue(valueField, idx))
+                if (time === undefined || value === undefined) {
+                    skippedRows++
+                    continue
+                }
+                storePoint(String(getFieldValue(tagField, idx)), time, value)
+            }
+        } else {
+            const tagFields = frame.fields.filter((field) => field !== timeField && modelTagIds.has(field.name))
+            for (let idx = 0; idx < timeField.values.length; idx++) {
+                const time = parseTimeToEpochMs(getFieldValue(timeField, idx))
+                if (time === undefined) {
+                    skippedRows++
+                    continue
+                }
+                tagFields.forEach((field) => {
+                    const value = toFiniteNumber(getFieldValue(field, idx))
+                    if (value !== undefined) storePoint(field.name, time, value)
+                })
+            }
+        }
+    })
+
+    if (skippedRows > 0) {
+        log.warn(`[getTimeSeriesFromQuery] ${skippedRows} rows skipped (unparseable time or value)`);
+    }
+
+    const timestamps = Array.from(allTimestamps).sort((a, b) => a - b)
+    const res: IData[] = []
+
+    model.tags.forEach((tag) => {
+        const points = valuesByTag.get(tag.id)
+        if (!points || points.size === 0) {
+            log.warn(`[getTimeSeriesFromQuery] Tag '${tag.id}' has no data in the query result`);
+            return
+        }
+
+        // Forward-fill first; leading gaps (no previous value) are then back-filled
+        const filled: Array<number | undefined> = []
+        let last: number | undefined = undefined
+        let gaps = 0
+        timestamps.forEach((time) => {
+            const value = points.get(time)
+            if (value === undefined) gaps++
+            last = value ?? last
+            filled.push(last)
+        })
+        const firstKnown = filled.find((value) => value !== undefined) as number
+        const series = filled.map((value) => value ?? firstKnown)
+
+        if (gaps > 0) {
+            log.warn(`[getTimeSeriesFromQuery] Tag '${tag.id}' had ${gaps} gaps filled with neighbouring values`);
+        }
+        res.push({
+            id: tag.id,
+            raw_values: series,
+            default_value: getMean(series)
+        })
+    })
+
+    log.info(`[getTimeSeriesFromQuery] Completed: ${res.length} tags, ${timestamps.length} timestamps`);
+    return { timestamps, data: res }
 }
 
 export const getExtraInfo = (data: PanelData, idQuery: string, fieldName: string, fieldValue: string) => {

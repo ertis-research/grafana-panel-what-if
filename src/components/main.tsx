@@ -3,9 +3,10 @@ import { PanelProps } from '@grafana/data'
 import { SelectModel } from './step1_SelectModel'
 import { ImportData } from './step2_ImportData'
 import { ModifyData } from './step3_ModifyData'
+import { ModifyTimeSeries } from './step3_ModifyTimeSeries'
 import { PredictModel } from './step4_PredictModel'
 import { ExportData } from './step5_ExportData'
-import { Context, getMessagesByLanguage, tagsToString } from 'utils/utils'
+import { Context, getMessagesByLanguage, isTimeSeriesModel, tagsToString } from 'utils/utils'
 import { IContext, IDataCollection, IExtraCalc, IFormat, IModel, Options } from 'utils/types'
 import { Steps } from 'utils/constants'
 import { locationService } from '@grafana/runtime'
@@ -125,7 +126,9 @@ export const Main: React.FC<Props> = ({ options, data, width, height, replaceVar
           </div>
         </div>
         <div className="item-1" id='id-item-1'>
-          <ModifyData model={selectedModel} collections={collections} deleteCollection={deleteCollection} updateCollection={updateCollection} currentCollIdx={currentCollIdx} setCurrentCollIdx={setCurrentCollIdx} />
+          {isTimeSeriesModel(selectedModel)
+            ? <ModifyTimeSeries model={selectedModel} collections={collections} deleteCollection={deleteCollection} updateCollection={updateCollection} currentCollIdx={currentCollIdx} setCurrentCollIdx={setCurrentCollIdx} />
+            : <ModifyData model={selectedModel} collections={collections} deleteCollection={deleteCollection} updateCollection={updateCollection} currentCollIdx={currentCollIdx} setCurrentCollIdx={setCurrentCollIdx} />}
         </div>
         <div className="item-2">
           <PredictModel model={selectedModel} collections={collections} updateCollections={updateAllCollection} currentCollIdx={currentCollIdx} data={data} />

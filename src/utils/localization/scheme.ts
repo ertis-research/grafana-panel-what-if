@@ -17,6 +17,9 @@ export interface IPanel {
         setRangeTime: string
         startRange: string
         stopRange: string
+        alertTimeSeriesError: string
+        dashboardRangeInfo: string
+        rangeTooShort: string
     }
     _step3: {
         modifyData: string
@@ -53,8 +56,126 @@ export interface IPanel {
         downloadResults: string
         tooltipButton: string
     }
+    /** Texts of the time series (draggable chart) workflow. */
+    _timeSeries: {
+        modifiedPointsLine: string
+        modifiedPointsTotal: string
+        resetLine: string
+        resetAll: string
+        resetPoint: string
+        dragHint: string
+        readOnlyLine: string
+        viewChart: string
+        viewChartTooltip: string
+        viewList: string
+        viewListTooltip: string
+        listHint: string
+        noModifiedPoints: string
+        addPoint: string
+        addPointPlaceholder: string
+        noPointsToAdd: string
+        confirmResetLineTitle: string
+        confirmResetLineBody: string
+        confirmResetAllTitle: string
+        confirmResetAllBody: string
+        confirm: string
+        cancel: string
+        close: string
+        modifier: string
+        modifierTooltip: string
+        modifierTitle: string
+        modifierOperation: string
+        modifierValue: string
+        modifierFrom: string
+        modifierTo: string
+        modifierApply: string
+        modifierAdd: string
+        modifierSubtract: string
+        modifierMultiply: string
+        modifierDivide: string
+        modifierPercent: string
+        modifierSet: string
+        modifierPreview: string
+        modifierValueRequired: string
+        modifierDivisionByZero: string
+        modifierInvalidRange: string
+        modifierFailed: string
+        modifiersApplied: string
+        noModifiers: string
+        modifierNew: string
+        modifierRemove: string
+        modifierWholeLine: string
+        modifierRangeText: string
+        modifierSampleText: string
+        modifierSampleHidden: string
+        source: string
+        sourceManual: string
+        sourceModifier: string
+        sourceManualTooltip: string
+        sourceModifierTooltip: string
+        time: string
+        original: string
+        newValue: string
+        originalToNew: string
+        resetZoom: string
+        zoomOut: string
+        panLeft: string
+        panRight: string
+        legendOriginal: string
+        legendModified: string
+        legendManualChange: string
+        legendModifierChange: string
+        toggleInputLine: string
+        inputLinesLabel: string
+        withOriginalData: string
+        withModifiedData: string
+        delta: string
+        noConnectionSelected: string
+        noSeries: string
+        alignedByIndex: string
+        validateNoTimestamps: string
+        validateLengthMismatch: string
+    }
+}
+
+/** Texts of the panel option editors (model and format forms). Only new keys live here. */
+export interface IEditors {
+    modelType: string
+    modelTypeSingleInstant: string
+    modelTypeTimeSeries: string
+    timeColumn: string
+    timeColumnTooltip: string
+    timeSeriesRequiredNote: string
+    requiredForTimeSeries: string
+    minImportRange: string
+    minImportRangeTooltip: string
+    minImportRangePlaceholder: string
+    minImportRangeInvalid: string
+    timeFormat: string
+    timeFormatIso: string
+    timeFormatEpochSeconds: string
+    timeFormatEpochMillis: string
+    timeFormatCustom: string
+    timeFormatPattern: string
+    timeFormatPatternPlaceholder: string
+    timeFormatTooltip: string
+    timeFormatDefaultPlaceholder: string
+    helpInputIntro: string
+    helpOutputIntro: string
+    helpTimeSeriesOnly: string
+    helpInput: string
+    helpEach: string
+    helpTagEach: string
+    helpTimestamps: string
+    helpTime: string
+    helpOutput: string
+    helpOutputTime: string
+    helpExamplesTitle: string
+    helpExampleSingleInstant: string
+    helpExampleTimeSeries: string
 }
 
 export interface ILocalization {
     _panel: IPanel
+    _editors: IEditors
 }

@@ -1,9 +1,9 @@
 import { Button, useTheme2 } from '@grafana/ui'
 import React, { useContext } from 'react'
 import { Steps } from 'utils/constants'
-import { dataToCSV } from 'utils/datasources/csv'
+import { dataToCSV, timeSeriesDataToCSV } from 'utils/datasources/csv'
 import { IDataCollection, IModel } from 'utils/types'
-import { Context } from 'utils/utils'
+import { Context, isTimeSeriesModel } from 'utils/utils'
 import { saveAs } from 'file-saver'
 import log from 'utils/logger'
 
@@ -37,7 +37,10 @@ export const ExportData: React.FC<Props> = ({ model, collections, currentCollect
             const fileName = (currentCollection.id + ".csv").replace(/ /g, "_");
             log.debug("[Export data] Preparing data for export:", { id: currentCollection.id, fileName });
 
-            const csvBlob = dataToCSV(currentCollection, model && model.connections ? model.connections.length > 1 : false);
+            const isMultiModel = model && model.connections ? model.connections.length > 1 : false
+            const csvBlob = isTimeSeriesModel(model)
+                ? timeSeriesDataToCSV(currentCollection, isMultiModel)
+                : dataToCSV(currentCollection, isMultiModel);
             saveAs(csvBlob, fileName);
 
             log.info("[Export data] Export completed successfully.");

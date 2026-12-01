@@ -1,7 +1,8 @@
-import { DataFrame, DateTime } from '@grafana/data'
+import { DataFrame, DateTime, rangeUtil } from '@grafana/data'
+import log from 'utils/logger'
 import { createContext } from 'react'
 import { ContextDefault } from './default'
-import { FormatTags, IContext, IDataCollection, IExtraCalc, IFormat, IModel, ISelect, ITag, Language } from './types'
+import { FormatTags, IContext, IDataCollection, IExtraCalc, IFormat, IModel, ISelect, ITag, Language, ModelType } from './types'
 import { ILocalization } from './localization/scheme'
 import { messages_es } from './localization/es'
 import { messages_en } from './localization/en'
@@ -167,7 +168,33 @@ export const isEmpty = (obj: any) => {
   return Object.keys(obj).length === 0;
 }
 
-export const getMean = (list: number[]): number => {
+/** Whether the model expects a time series as input. A missing `modelType` means single instant. */
+export const isTimeSeriesModel = (model?: IModel): boolean => {
+  return model?.modelType === ModelType.TimeSeries
+}
+
+/**
+ * Parses a Grafana duration string (e.g. "17d", "12h", "2w") into milliseconds.
+ * Returns `undefined` when the value is empty or not a valid positive duration, so callers
+ * can treat both cases as "no limit" (the editor reports invalid values to the user).
+ */
+export const parseDurationToMs = (duration?: string): number | undefined => {
+  if (duration === undefined || duration.trim() === '') return undefined
+  try {
+    const ms = rangeUtil.intervalToMs(duration.trim())
+    return (Number.isFinite(ms) && ms > 0) ? ms : undefined
+  } catch (error) {
+    log.warn(`[parseDurationToMs] Invalid duration "${duration}", it will be ignored.`, error)
+    return undefined
+  }
+}
+
+/** Human readable duration (e.g. 90000 ms -> "1d 1h"), used in range validation messages. */
+export const formatDurationMs = (ms: number): string => {
+  return rangeUtil.secondsToHms(Math.floor(ms / 1000))
+}
+
+export const getMean =(list: number[]): number => {
   let newlist = list.filter((e) => e != null)
   return (newlist.length > 0) ? newlist.reduce((previous, current) => current += previous) / newlist.length : -1 //Throw error
 }
