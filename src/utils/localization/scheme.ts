@@ -173,6 +173,36 @@ export interface IEditors {
     helpExamplesTitle: string
     helpExampleSingleInstant: string
     helpExampleTimeSeries: string
+    addNewModel: string
+    importModel: string
+    importModelTooltip: string
+    exportModel: string
+    importModelSuccess: string
+    exportModelSuccess: string
+    importModelInvalidJson: string
+    importModelInvalidStructure: string
+    importModelUnsupportedVersion: string
+    importIssuesTitle: string
+    /** Followed by the list of cleared references (e.g. "query 'A', variable 'tags'") */
+    importIssuesHelp: string
+    importIssuesHelpSelect: string
+    importRefQuery: string
+    importRefQueryRange: string
+    importRefExtraInfo: string
+    importRefDatasource: string
+    importRefVariable: string
+    importIssueQueryNotFound: string
+    importIssueQueryRangeNotFound: string
+    importIssueExtraInfoNotFound: string
+    importIssueDatasourceNotFound: string
+    importIssueVariableNotFound: string
+    importIssueFormatEmbedded: string
+    importIssueExtraCalcEmbedded: string
+    importIssueIdAlreadyExists: string
+    importIssueCredentialsRemoved: string
+    moveUp: string
+    moveDown: string
+    hidden: string
 }
 
 export interface ILocalization {

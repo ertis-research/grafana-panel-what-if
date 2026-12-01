@@ -3,9 +3,8 @@ import { Button, InlineField, InlineFieldRow, Input, Select, useTheme2, RadioBut
 import { css } from '@emotion/css';
 import { IModelConnection, Method, ICredentials, ConnectionType } from 'utils/types';
 import { enumToSelect } from 'utils/utils';
-import { getDataSourceSrv } from '@grafana/runtime';
+import { getInfinityDatasourceOptions } from 'utils/datasources/grafana';
 import { SelectableValue } from '@grafana/data';
-import { infinityDatasourceType } from 'utils/constants';
 
 interface Props {
     connections: IModelConnection[];
@@ -23,12 +22,7 @@ export const ConnectionsForm: React.FC<Props> = ({ connections, setConnections, 
     ];
 
     useEffect(() => {
-        const dsList = getDataSourceSrv().getList();
-        const infinityDs = dsList
-            .filter(ds => ds.type === infinityDatasourceType || ds.meta.id === infinityDatasourceType)
-            .map(ds => ({ label: ds.name, value: ds.uid }));
-
-        setInfinityDatasources(infinityDs);
+        setInfinityDatasources(getInfinityDatasourceOptions());
     }, []);
 
     useEffect(() => {

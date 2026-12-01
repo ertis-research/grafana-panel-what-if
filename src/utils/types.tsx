@@ -349,3 +349,75 @@ export type Colors = {
   bg: string,
   text: string
 }
+
+/**
+ * Model as written in an export file: the deprecated `url/method/credentials` fields are already
+ * migrated into `connections` and no credentials are included.
+ */
+export type IExportedModel = Omit<IModel, 'url' | 'method' | 'credentials' | 'connections'> & {
+  connections: Array<Omit<IModelConnection, 'credentials'>>
+}
+
+/**
+ * File written when a model is exported from the panel editor (one model per file).
+ * It is a public contract: files exported by one version must be importable by later ones,
+ * so any breaking change in the structure must bump `version`.
+ */
+export interface IModelExportFile {
+  /** Marker used to recognise the file as a What-If model export. */
+  kind: 'ertis-whatif-model'
+  /** Version of the file structure. */
+  version: 1
+  /** ISO 8601 timestamp of the export. */
+  exportedAt: string
+  /** The exported model. Connection credentials are never included. */
+  model: IExportedModel
+}
+
+/** Reasons why a model file cannot be imported. Each one maps to a localized message. */
+export enum ModelImportErrorCode {
+  InvalidJson = 'invalidJson',
+  InvalidStructure = 'invalidStructure',
+  UnsupportedVersion = 'unsupportedVersion'
+}
+
+/** Kinds of problem or notice found when adapting an imported model to the target panel. */
+export enum ModelImportIssueType {
+  QueryNotFound = 'queryNotFound',
+  QueryRangeNotFound = 'queryRangeNotFound',
+  ExtraInfoNotFound = 'extraInfoNotFound',
+  DatasourceNotFound = 'datasourceNotFound',
+  VariableNotFound = 'variableNotFound',
+  /** Informative: the format is not in the library and will be added to it when the model is saved. */
+  FormatEmbedded = 'formatEmbedded',
+  /** Informative: the extra calculation is not in the library and will be added to it when the model is saved. */
+  ExtraCalcEmbedded = 'extraCalcEmbedded',
+  IdAlreadyExists = 'idAlreadyExists',
+  /** Informative: the imported file had connection credentials, which are never imported. */
+  CredentialsRemoved = 'credentialsRemoved'
+}
+
+/** A problem or notice found while preparing an imported model. */
+export interface IModelImportIssue {
+  type: ModelImportIssueType
+  /** Name of the model field affected (e.g. `queryId`, `varTags`, `connections[0].datasourceUid`). */
+  field: string
+  /** Offending value from the imported file (query refId, variable name, datasource uid, id...). */
+  value: string
+}
+
+/** What exists in the panel where a model is being imported. Used to detect references that do not resolve. */
+export interface IModelImportEnvironment {
+  /** refIds of the queries of the panel. */
+  queryIds: string[]
+  /** uids of the Infinity datasources available in Grafana. */
+  infinityDatasourceUids: string[]
+  /** Names of the dashboard variables that models can use. */
+  variables: string[]
+  /** Formats of the panel library. */
+  formats: IFormat[]
+  /** Extra calculations of the panel library. */
+  extraCalcs: IExtraCalc[]
+  /** ids of the models already configured in the panel. */
+  existingModelIds: string[]
+}

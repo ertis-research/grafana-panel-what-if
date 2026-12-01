@@ -12,7 +12,8 @@ import { Steps } from 'utils/constants'
 import { locationService } from '@grafana/runtime'
 import { saveVariableValue } from 'utils/datasources/grafana'
 import { ModelDefault } from 'utils/default'
-import { setLogLevel } from 'utils/logger'
+import log, { setLogLevel } from 'utils/logger'
+import { collectMissingLibraryEntries } from 'utils/datasources/modelTransfer'
 
 
 interface Props extends PanelProps<Options> { }
@@ -106,6 +107,24 @@ export const Main: React.FC<Props> = ({ options, data, width, height, replaceVar
         .filter((item): item is IExtraCalc => !!item);
     })
   }, [options.extraCalcs])
+
+  // Models imported from a file may embed formats / extra calcs that are not in the library yet. The model editor
+  // cannot write other options, so the panel adds them to the library here (idempotent: nothing is missing afterwards).
+  useEffect(() => {
+    const missing = collectMissingLibraryEntries(options.models ?? [], options.formats ?? [], options.extraCalcs ?? [])
+    if (missing.formats.length === 0 && missing.extraCalcs.length === 0) {
+      return
+    }
+    log.info('[Main] Adding formats and extra calculations embedded in models to the library', {
+      formats: missing.formats.map((f) => f.id),
+      extraCalcs: missing.extraCalcs.map((c) => c.id)
+    })
+    onOptionsChange({
+      ...options,
+      formats: [...(options.formats ?? []), ...missing.formats],
+      extraCalcs: [...(options.extraCalcs ?? []), ...missing.extraCalcs]
+    })
+  }, [options.models, options.formats, options.extraCalcs])
 
   useEffect(() => {
     setLogLevel(options.logLevel)

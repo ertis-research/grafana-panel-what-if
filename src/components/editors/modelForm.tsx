@@ -10,6 +10,8 @@ import { css } from '@emotion/css';
 import { getOptionsVariable } from 'utils/datasources/grafana';
 import { getAppEvents, getTemplateSrv } from '@grafana/runtime';
 import { ConnectionsForm } from './connectionsForm';
+import { downloadModelAsJson } from 'utils/datasources/modelTransfer';
+import log from 'utils/logger';
 
 interface Props {
     model: IModel,
@@ -17,10 +19,15 @@ interface Props {
     deleteFunction?: any,
     mode: Mode,
     context: StandardEditorContext<any, any>,
-    addElement?: (newModel: any) => void
+    addElement?: (newModel: any) => void,
+    /**
+     * Called with the current (unsaved) form content on every change. Used by the create form so its edits survive
+     * collapsing "Add new model" and so the ID collision warning of an import is re-checked live.
+     */
+    onDraftChange?: (draft: IModel) => void
 }
 
-export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFunction, mode, context, addElement }) => {
+export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFunction, mode, context, addElement, onDraftChange }) => {
 
     const OptionsVariable: ISelect[] = getOptionsVariable(getTemplateSrv())
     const OptionsFormatTags: ISelect[] = enumToSelect(FormatTags)
@@ -61,7 +68,7 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
             if (!Array.isArray(model.extraCalc)) {
                 setSelectedExtraCalcs([{ label: model.extraCalc.id, value: model.extraCalc }])
             } else {
-                setSelectedExtraCalcs(model.extraCalc)
+                setSelectedExtraCalcs(model.extraCalc.map((calc) => ({ label: calc.id, value: calc })))
             }
         }
         setSelectedVarTags({ label: model.varTags, value: model.varTags })
@@ -109,8 +116,13 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
         })
     }
 
-    const prepareFinalModel = () => {
-        const cleanConnections = connections.map(conn => {
+    /**
+     * Builds the model from the form state. With `asDraft` it never throws and keeps in-progress input as is
+     * (half-typed credentials, a scaler that is not valid JSON yet falls back to the last valid one), because the
+     * draft is only kept to restore the form, not saved.
+     */
+    const prepareFinalModel = (asDraft = false) => {
+        const cleanConnections = asDraft ? connections : connections.map(conn => {
             const cred = conn.credentials;
             const finalCreds = (cred && cred.password.trim() !== '' && cred.username.trim() !== '') ? cred : undefined;
             return { ...conn, credentials: finalCreds };
@@ -135,14 +147,40 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
             url: undefined,
             credentials: undefined
         }
+        if (asDraft) {
+            try {
+                newModel.scaler = (scaler.trim() !== "") ? JSON.parse(scaler) : undefined
+            } catch {
+                newModel.scaler = currentModel.scaler
+            }
+            return newModel
+        }
         newModel.scaler = (scaler.trim() !== "") ? JSON.parse(scaler) : undefined
         return newModel
     }
 
+    // The "Add new model" Collapse unmounts the form when closed, so the parent keeps the draft to restore the edits
+    useEffect(() => {
+        if (onDraftChange === undefined) {
+            return
+        }
+        const draft = prepareFinalModel(true)
+        // Empty selects are undefined in the form state but strings in IModel
+        onDraftChange({
+            ...draft,
+            url: '',
+            method: currentModel.method,
+            queryId: draft.queryId ?? '',
+            varTags: draft.varTags ?? '',
+            varTime: draft.varTime ?? '',
+            formatTags: (selectedQuotesListItems?.value as FormatTags | undefined) ?? currentModel.formatTags
+        })
+    }, [currentModel, connections, currentTags, selectedQuery, selectedQueryRange, selectedExtraInfo, selectedFormat,
+        selectedExtraCalcs, selectedVarTime, selectedVarTimeStart, selectedVarTags, selectedQuotesListItems, code, scaler])
+
     const handleOnSubmitAddModel = () => {
         let newModel = prepareFinalModel()
-        //console.log(newModel)
-        console.log("New model", newModel)
+        log.debug("[handleOnSubmitAddModel] Saving model", newModel)
         updateFunction(newModel)
         if (mode === Mode.EDIT) {
             setDisabled(true)
@@ -174,6 +212,23 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
             appEvents.publish({
                 type: AppEvents.alertSuccess.name,
                 payload: ["Model has been successfully copied."]
+            })
+        }
+    }
+
+    // Exports the saved model (not the form state): the button is only enabled when not editing
+    const handleOnClickExport = () => {
+        try {
+            downloadModelAsJson(model)
+            getAppEvents().publish({
+                type: AppEvents.alertSuccess.name,
+                payload: [editorMessages.exportModelSuccess]
+            })
+        } catch (error) {
+            log.error("[handleOnClickExport] Model export failed", error)
+            getAppEvents().publish({
+                type: AppEvents.alertError.name,
+                payload: [String(error)]
             })
         }
     }
@@ -245,6 +300,7 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
                         </ConfirmButton>
                         <Button variant='secondary' icon={currentModel.active || currentModel.active === undefined ? 'eye' : 'eye-slash'} disabled={!disabled} onClick={handleOnClickVisibility}></Button>
                         <Button variant='secondary' icon='copy' disabled={!disabled} onClick={handleOnClickCopy}></Button>
+                        <Button variant='secondary' icon='download-alt' tooltip={editorMessages.exportModel} disabled={!disabled} onClick={handleOnClickExport}></Button>
                         <Button variant='primary' icon='edit' disabled={!disabled} onClick={handleOnClickEdit}>Edit</Button>
                     </HorizontalGroup>
                 </div>)

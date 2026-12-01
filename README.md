@@ -35,6 +35,7 @@ Also we have made every effort to design the panel to be abstract and intuitive,
    - [Configuration](#configuration)
       - [Basic options](#basic-options)
       - [Models](#models)
+      - [Import / export models](#import--export-models)
       - [Formats](#formats)
       - [Data import queries](#data-import-queries)
       - [Extra information](#extra-information)
@@ -396,6 +397,17 @@ Two arrow icons (up and down) located to the left of the model name allow you to
 If you want to **delete the model**, click on the red button with the bin icon. 
 When you press it, a confirmation will appear allowing you to cancel this action (_Cancel_ button, the model will not be deleted) or to confirm it (_Delete_ button, the model will be deleted). 
 **If the panel is deleted and saved, this action cannot be undone**.
+
+##### Import / export models
+
+A model can be moved between panels, dashboards or Grafana instances as a JSON file (one model per file):
+
+- **Export**: the button with a download icon, next to the copy button, downloads the saved model as `<model id>.whatif-model.json`. The file contains a small envelope (`kind: "ertis-whatif-model"`, `version`, `exportedAt`) and the model, with its connections, tags, preprocess, scaler, format and extra calculations. **Credentials (Basic auth) are never exported.**
+- **Import**: inside _Add new model_, the _Import JSON_ button loads a file and **pre-fills the creation form**; nothing is saved until you click _Add model_. A bare model object (for instance copied from the dashboard JSON) is also accepted.
+
+Because queries, datasources and dashboard variables are specific to each panel, any of them that does not exist in the target panel is cleared and listed in a warning above the form, so you can select valid ones before saving. Connection identifiers are regenerated, credentials must be entered again, and a warning is shown if the model ID is already in use.
+
+The format and extra calculations of the model are linked by ID to the ones in the panel if they exist; otherwise the imported ones are kept in the model and automatically added to the _Formats_ / _Extra calculation_ sections once the model is saved.
 
 ##### Connections
 You can add model connections by clicking the _Add connection_ button. For each connection, the following general fields are available:

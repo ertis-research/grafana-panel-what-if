@@ -1,9 +1,10 @@
-import { DataFrame, Field, FieldType, PanelData, TypedVariableModel, dateTime } from "@grafana/data"
-import { LocationService, TemplateSrv } from "@grafana/runtime"
+import { DataFrame, Field, FieldType, PanelData, SelectableValue, TypedVariableModel, dateTime } from "@grafana/data"
+import { LocationService, TemplateSrv, getDataSourceSrv } from "@grafana/runtime"
 import { IData, IModel, ISelect } from "../types"
 import moment from "moment"
 import { getMean } from "utils/utils"
 import log from "utils/logger"
+import { infinityDatasourceType } from "utils/constants"
 
 export const checkIfVariableExists = (templateSrv: TemplateSrv, id?: string) => {
     const dashboard_variables: TypedVariableModel[] = templateSrv.getVariables().filter(item => item.type === 'constant' || item.type === 'textbox' || item.type === 'custom')
@@ -32,6 +33,13 @@ export const getOptionsVariable = (templateSrv: TemplateSrv): ISelect[] => {
                 description: (item.description === null) ? undefined : item.description
             }
         })
+}
+
+/** Infinity datasources available in Grafana, as select options (`value` is the datasource uid). */
+export const getInfinityDatasourceOptions = (): Array<SelectableValue<string>> => {
+    return getDataSourceSrv().getList()
+        .filter(ds => ds.type === infinityDatasourceType || ds.meta.id === infinityDatasourceType)
+        .map(ds => ({ label: ds.name, value: ds.uid }))
 }
 
 const applyType = (value: any) => {
