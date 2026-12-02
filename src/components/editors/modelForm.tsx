@@ -445,6 +445,9 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
                         {!isTimeSeries && <InlineField label="Select date only" labelWidth={20} disabled={disabled} grow style={{ display: 'flex', alignItems: 'center' }}>
                             <Checkbox {...register("onlyDate")} disabled={disabled} value={currentModel.onlyDate} onChange={() => handleOnChangeModelCheckBox('onlyDate')} />
                         </InlineField>}
+                        <InlineField label={editorMessages.allowFutureDates} tooltip={editorMessages.allowFutureDatesTooltip} labelWidth={20} disabled={disabled} grow style={{ display: 'flex', alignItems: 'center' }}>
+                            <Checkbox {...register("allowFutureDates")} disabled={disabled} value={currentModel.allowFutureDates ?? false} onChange={() => handleOnChangeModelCheckBox('allowFutureDates')} />
+                        </InlineField>
                         {/* Time series: a long format needs the tags column, a wide format (one column per tag) leaves it empty */}
                         <InlineField label="Tags column" labelWidth={20} grow disabled={disabled} required={!isTimeSeries}>
                             <Input {...register("columnTag")} disabled={disabled} required={!isTimeSeries} value={currentModel.columnTag} onChange={handleOnChangeModel} />

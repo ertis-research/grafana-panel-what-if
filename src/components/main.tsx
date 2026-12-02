@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { PanelProps } from '@grafana/data'
+import { EmptyState } from './emptyState'
 import { SelectModel } from './step1_SelectModel'
 import { ImportData } from './step2_ImportData'
 import { ModifyData } from './step3_ModifyData'
@@ -24,6 +25,8 @@ export const Main: React.FC<Props> = ({ options, data, width, height, replaceVar
   const [selectedModel, setSelectedModel] = useState<IModel>()
   const [collections, setCollections] = useState<IDataCollection[]>([])
   const [currentCollIdx, setCurrentCollIdx] = useState<number | undefined>(undefined)
+
+  const hasModels = (options.models ?? []).length > 0
 
   const contextData: IContext = {
     actualStep: actualStep,
@@ -73,32 +76,66 @@ export const Main: React.FC<Props> = ({ options, data, width, height, replaceVar
     //console.log('currentCollIdx', currentCollIdx)
   }, [currentCollIdx])
 
+  // Without models there is nothing to select: drop the state of a model that may have just been deleted
   useEffect(() => {
+    if (!hasModels) {
+      setSelectedModel(undefined)
+      setCollections([])
+      setCurrentCollIdx(undefined)
+      setActualStep(Steps.step_1)
+    }
+  }, [hasModels])
+
+  useEffect(() => {
+    // Without models the variables must not be written (the names would be empty or undefined)
+    if (!hasModels) {
+      return
+    }
+    const activeQueryVariable = options.activeQuery
+    const hasActiveQueryVariable = activeQueryVariable !== undefined && activeQueryVariable !== ""
     if (selectedModel !== undefined) {
       saveVariableValue(locationService, selectedModel.varTags, tagsToString(selectedModel.tags, selectedModel.formatTags))
-      if (options.activeQuery !== "") saveVariableValue(locationService, options.activeQuery, selectedModel.queryId)
+      if (hasActiveQueryVariable) saveVariableValue(locationService, activeQueryVariable, selectedModel.queryId)
     } else {
       saveVariableValue(locationService, ModelDefault.varTags, "")
-      if (options.activeQuery !== "") saveVariableValue(locationService, options.activeQuery, "")
+      if (hasActiveQueryVariable) saveVariableValue(locationService, activeQueryVariable, "")
     }
   }, [selectedModel])
 
+  // The library reconciliation below must only react to real edits of the library (e.g. a format deleted in the
+  // Formats section). On mount, or when the library is first created, a reference missing from the library belongs
+  // to an imported model that the library sync (last effect) has to add, so it must not be cleared here.
+  const previousFormatsRef = useRef(options.formats)
+  const previousExtraCalcsRef = useRef(options.extraCalcs)
+
   useEffect(() => {
-    options.models.forEach((model: IModel) => {
+    const formats = options.formats
+    const previousFormats = previousFormatsRef.current
+    previousFormatsRef.current = formats
+    if (formats === undefined || previousFormats === undefined || previousFormats === formats) {
+      return
+    }
+    (options.models ?? []).forEach((model: IModel) => {
       if (model.format) {
-        model.format = options.formats.find((v: IFormat) => v.id === model.format?.id)
+        model.format = formats.find((v: IFormat) => v.id === model.format?.id)
       }
     })
   }, [options.formats])
 
   useEffect(() => {
-    options.models.forEach((model: IModel) => {
+    const extraCalcs = options.extraCalcs
+    const previousExtraCalcs = previousExtraCalcsRef.current
+    previousExtraCalcsRef.current = extraCalcs
+    if (extraCalcs === undefined || previousExtraCalcs === undefined || previousExtraCalcs === extraCalcs) {
+      return
+    }
+    (options.models ?? []).forEach((model: IModel) => {
       const calcs = model.extraCalc ? (Array.isArray(model.extraCalc) ? model.extraCalc : [model.extraCalc]) : [];
       model.extraCalc = calcs
         .map((o: IExtraCalc) => {
-          const match = options.extraCalcs.find((v: IExtraCalc) => v.id === o.id);
+          const match = extraCalcs.find((v: IExtraCalc) => v.id === o.id);
           if (!match) {
-            console.warn(
+            log.warn(
               `[Main] Reference mismatch detected: ExtraCalc ID "${o.id}" in model "${model.id || 'unknown'}" could not be resolved against current options. The orphaned reference has been removed to maintain data integrity.`
             );
           }
@@ -129,6 +166,12 @@ export const Main: React.FC<Props> = ({ options, data, width, height, replaceVar
   useEffect(() => {
     setLogLevel(options.logLevel)
   }, [options.logLevel])
+
+  if (!hasModels) {
+    return <Context.Provider value={contextData}>
+      <EmptyState />
+    </Context.Provider>
+  }
 
   return <Context.Provider value={contextData}>
     <div className="containerType scrollMain" style={{ width: width, height: height - 10, padding: '10px', paddingBottom: '0px' }} >

@@ -5,4 +5,6 @@ process.env.TZ = 'UTC';
 module.exports = {
   // Jest configuration provided by Grafana scaffolding
   ...require('./.config/jest.config'),
+  // Tests live outside src, mirroring its folder structure
+  testMatch: ['<rootDir>/tests/**/*.{spec,test}.{ts,tsx}'],
 };

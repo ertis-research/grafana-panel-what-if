@@ -51,6 +51,7 @@ export const ModelDefault: IModel = {
     connections: [ModelConnectionDefault],
     method: Method.POST,
     onlyDateRange: false,
+    allowFutureDates: false,
     tags: [],
     format: FormatDefault,
     preprocess: PreprocessCodeDefault,

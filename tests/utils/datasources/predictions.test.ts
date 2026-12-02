@@ -1,5 +1,5 @@
-import { addFormatInput, removeFormatOutput } from './predictions';
-import { IFormat } from '../types';
+import { addFormatInput, removeFormatOutput } from 'utils/datasources/predictions';
+import { IFormat } from 'utils/types';
 
 /** Regression tests: they pin the CURRENT single instant behaviour documented in the README. */
 const format = (input: string, output = '$output'): IFormat => ({ id: 'f', input, output });

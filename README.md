@@ -132,7 +132,7 @@ To begin, the AI/ML model to be used to perform the analysis must be selected. O
 
 #### Step 2: Import data
 
-Several options are provided for entering model tag data. You can select a **specific date and time**, **upload a CSV file**, or **use a variable from the Grafana dashboard** (in particular, [*from* and *to*](https://grafana.com/docs/grafana/latest/dashboards/variables/add-template-variables/#__from-and-__to)). Adding data in any of these ways will create a new collection in the drop-down menu and display the imported values in their respective tags. It is possible to add multiple collections of data (no limit set), even if they correspond to the same datetime.
+Several options are provided for entering model tag data. You can select a **specific date and time**, **upload a CSV file**, or **use a variable from the Grafana dashboard** (in particular, [*from* and *to*](https://grafana.com/docs/grafana/latest/dashboards/variables/add-template-variables/#__from-and-__to)). Adding data in any of these ways will create a new collection in the drop-down menu and display the imported values in their respective tags. It is possible to add multiple collections of data (no limit set), even if they correspond to the same datetime. By default the date pickers stop at today; models with the _Allow future dates_ option enabled also accept future days.
 
 #### Step 3: Modify data
 
@@ -664,6 +664,7 @@ On the other hand, in order to extract the query data, the name of the column co
 
 - **Query** (required): Query that allows importing the values of the tags used by the model. This must be configured in its corresponding tab.
 - **Select date only** (optional): If enabled, the time field will be hidden during data import in Step 2. Only the date will be selectable, and the previously configured time variable will automatically be filled in ISO format without the time component (e.g., 2023-03-01).
+- **Allow future dates** (optional): If enabled, the date pickers of Step 2 accept future days (by default they stop at today). The query must return data for those dates, otherwise the import fails with the usual no-data error. It only affects the date pickers (not the dashboard time range or CSV import) and applies to both model types.
 - **Tags column** (required): Name of the column containing the tag identifier.
 - **Values column** (required): Name of the column containing the values.
 - **Returns a list of values** (required): If checked, indicates that the model requires more than one column other than tags. If unchecked, it indicates that only one column is used. If it indicates that only one is required and the query returns more than one column, the first column other than tags will be taken and the rest will be discarded.

@@ -3,6 +3,11 @@ import { ILocalization } from "./scheme"
 export const messages_en: ILocalization = {
     _panel: {
         step: "Step",
+        _emptyState: {
+            title: "No models yet",
+            description: "Add your first model in the \"Models\" section of the panel options and start simulating scenarios.",
+            docsButton: "View documentation"
+        },
         _step1: {
             selectModel: "Select model",
         },
@@ -151,6 +156,8 @@ export const messages_en: ILocalization = {
         minImportRangeTooltip: "Optional. Minimum time span (stop - start) that a range import must cover. Accepted units: s (seconds), m (minutes), h (hours), d (days), w (weeks), M (months), y (years). Leave empty for no limit.",
         minImportRangePlaceholder: "e.g. 17d",
         minImportRangeInvalid: "Invalid duration. Use a number followed by a unit (s, m, h, d, w, M, y), e.g. 17d",
+        allowFutureDates: "Allow future dates",
+        allowFutureDatesTooltip: "Lets the user pick future days in the import calendars (step 2). The query must return data for those dates, otherwise the import fails with a no-data error.",
         timeFormat: "Time format",
         timeFormatIso: "ISO 8601",
         timeFormatEpochSeconds: "Epoch (seconds)",

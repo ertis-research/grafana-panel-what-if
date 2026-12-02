@@ -1,6 +1,6 @@
-import { ExtraCalcDefault, ModelDefault } from '../default';
-import { buildModelExportFile, collectMissingLibraryEntries, ModelImportError, parseModelImportFile, prepareImportedModel } from './modelTransfer';
-import { ConnectionType, IExtraCalc, IFormat, IModel, IModelImportEnvironment, Method, ModelImportErrorCode, ModelImportIssueType } from '../types';
+import { ExtraCalcDefault, ModelDefault } from 'utils/default';
+import { buildModelExportFile, collectMissingLibraryEntries, ModelImportError, parseModelImportFile, prepareImportedModel } from 'utils/datasources/modelTransfer';
+import { ConnectionType, IExtraCalc, IFormat, IModel, IModelImportEnvironment, Method, ModelImportErrorCode, ModelImportIssueType } from 'utils/types';
 
 const format: IFormat = { id: 'fmt', input: '{"x": $input}', output: '$output' };
 const extraCalc: IExtraCalc = { ...ExtraCalcDefault, id: 'calc' };
@@ -143,6 +143,20 @@ describe('prepareImportedModel', () => {
         expect(model.scaler).toEqual(original.scaler);
         expect(model.format).toEqual(format);
         expect(issueTypes(issues)).toEqual([ModelImportIssueType.FormatEmbedded]);
+    });
+});
+
+describe('allowFutureDates', () => {
+    it('survives export and import', () => {
+        const text = JSON.stringify(buildModelExportFile(buildModel({ allowFutureDates: true })));
+        const { model } = prepareImportedModel(parseModelImportFile(text), environment);
+        expect(model.allowFutureDates).toBe(true);
+    });
+
+    it('defaults to false when the imported model does not define it', () => {
+        const { allowFutureDates: _omitted, ...withoutOption } = buildModel();
+        const { model } = prepareImportedModel(withoutOption as IModel, environment);
+        expect(model.allowFutureDates).toBe(false);
     });
 });
 

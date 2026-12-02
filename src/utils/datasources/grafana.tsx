@@ -201,6 +201,12 @@ export const getTimeSeriesFromQuery = (data: PanelData, refId: string, model: IM
     }
 
     frames.forEach((frame) => {
+        // A query without results returns frames with no columns or no rows. That means "no data" (the caller shows
+        // its own message), not a wrong column configuration, so the columns must not be checked.
+        if (frame.fields.every((field) => field.values.length === 0)) {
+            log.warn(`[getTimeSeriesFromQuery] Empty frame in query '${refId}'`);
+            return
+        }
         const timeField = model.columnTime
             ? frame.fields.find((field) => field.name === model.columnTime)
             : frame.fields.find((field) => field.type === FieldType.time)

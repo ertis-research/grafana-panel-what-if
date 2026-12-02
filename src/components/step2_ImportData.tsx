@@ -44,6 +44,7 @@ export const ImportData: React.FC<Props> = ({ model, collections, addCollection,
 
     const hasRange = model !== undefined && model.varTimeStart !== undefined && model.queryRangeId !== undefined
     const isTimeSeries = isTimeSeriesModel(model)
+    const allowFutureDates = model?.allowFutureDates === true
 
     // Optional minimum span for range imports. All the related logic is gated on it being configured and valid.
     const minRangeMs = parseDurationToMs(model?.minImportRange)
@@ -296,6 +297,29 @@ export const ImportData: React.FC<Props> = ({ model, collections, addCollection,
         setDisabledButton(newDisabledButton || rangeTooShort)
     }, [context.actualStep, fileCSV, dateTimeInput, dateTimeInputStart, mode, selectedGrafanaVariable, isTimeSeries, hasRange, rangeTooShort])
 
+    // Switching to a model that does not allow future dates must not leave a future selection that its calendars
+    // could not have produced. Only days after today are reset: a later hour within today is still valid.
+    useEffect(() => {
+        if (model === undefined || allowFutureDates) {
+            return
+        }
+        const endOfToday = dateTime().endOf('day')
+        // DateTime is mutable (moment), so every state value gets its own instance
+        const newNow = () => dateTime()
+        const oneHourAgo = () => dateTime().subtract(1, 'hour')
+        if (endOfToday.isBefore(dateTimeInput)) {
+            log.info("[Import data] Selected date is in the future and the model does not allow it. Resetting to now.")
+            const resetTime = newNow()
+            setDateTimeInput(resetTime)
+            if (!dateTimeInputStart.isBefore(resetTime)) {
+                setDateTimeInputStart(oneHourAgo())
+            }
+        } else if (endOfToday.isBefore(dateTimeInputStart)) {
+            log.info("[Import data] Start date is in the future and the model does not allow it. Resetting.")
+            setDateTimeInputStart(oneHourAgo())
+        }
+    }, [model])
+
     // Time series models cannot be imported from a single instant: start from the range option
     useEffect(() => {
         if (isTimeSeries && mode.value === ImportDataEnum.DATETIME_SET) {
@@ -444,7 +468,7 @@ export const ImportData: React.FC<Props> = ({ model, collections, addCollection,
         <DatePickerWithInput
             onChange={(d) => handleOnChangeDate(d, dateTimeInput, setDateTimeInput)}
             value={dateTimeInput?.toDate()}
-            maxDate={new Date()}
+            maxDate={allowFutureDates ? undefined : new Date()}
             disabled={disabled}
             className='fullWidth'
             closeOnSelect
@@ -462,9 +486,15 @@ export const ImportData: React.FC<Props> = ({ model, collections, addCollection,
 
     // Limit the pickers so the minimum span can be reached; without the option they keep the original limits.
     // Both are capped by "now" so the pickers never get an impossible window (the warning covers that case).
+    // Models that allow future dates drop the cap at "now" and only keep the minimum span constraint.
     const now = new Date()
-    const startPickerMaxDate = minRangeMs !== undefined ? new Date(Math.min(now.getTime(), dateTimeInput.valueOf() - minRangeMs)) : now
-    const stopPickerMinDate = minRangeMs !== undefined ? new Date(Math.min(now.getTime(), dateTimeInputStart.valueOf() + minRangeMs)) : undefined
+    const startPickerMaxDate = allowFutureDates
+        ? (minRangeMs !== undefined ? new Date(dateTimeInput.valueOf() - minRangeMs) : undefined)
+        : (minRangeMs !== undefined ? new Date(Math.min(now.getTime(), dateTimeInput.valueOf() - minRangeMs)) : now)
+    const stopPickerMinDate = allowFutureDates
+        ? (minRangeMs !== undefined ? new Date(dateTimeInputStart.valueOf() + minRangeMs) : undefined)
+        : (minRangeMs !== undefined ? new Date(Math.min(now.getTime(), dateTimeInputStart.valueOf() + minRangeMs)) : undefined)
+    const stopPickerMaxDate = allowFutureDates ? undefined : now
 
     const ImportDatetimeRange = <div style={{ width: '100%', display: 'flex' }}>
         <div style={{ width: '50%' }}>
@@ -476,7 +506,7 @@ export const ImportData: React.FC<Props> = ({ model, collections, addCollection,
         </div>
         <div style={{ width: '50%' }}>
             <InlineLabel transparent style={{ justifyContent: 'center' }}>{context.messages._panel._step2.stopRange}</InlineLabel>
-            <DatePickerWithInput onChange={(d) => handleOnChangeDate(d, dateTimeInput, setDateTimeInput)} value={dateTimeInput?.toDate()} minDate={stopPickerMinDate} maxDate={new Date()} disabled={disabled} className='fullWidth' closeOnSelect />
+            <DatePickerWithInput onChange={(d) => handleOnChangeDate(d, dateTimeInput, setDateTimeInput)} value={dateTimeInput?.toDate()} minDate={stopPickerMinDate} maxDate={stopPickerMaxDate} disabled={disabled} className='fullWidth' closeOnSelect />
             <div className='timePicker fullWidth' style={{ marginTop: '8px' }} hidden={model?.onlyDateRange || disabled}>
                 <TimeOfDayPicker onChange={(d) => handleOnChangeTime(d, dateTimeInput, setDateTimeInput)} showSeconds={false} value={dateTimeInput.local()} size='auto' disabled={disabled} />
             </div>

@@ -234,6 +234,12 @@ export interface IModel {
    * imports and CSV are not affected. Undefined or empty means no limit; invalid values are ignored.
    */
   minImportRange?: string,
+  /**
+   * If true, the import calendars of step 2 accept future dates (the query must return data for them).
+   * Only affects the calendars: dashboard time range and CSV import are not changed.
+   * Undefined means false, so panels saved before this option keep their behaviour.
+   */
+  allowFutureDates?: boolean,
   tags: ITag[],
   preprocess?: string,
   scaler?: IScaler,

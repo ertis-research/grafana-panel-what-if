@@ -1,3 +1,8 @@
 {
-  "extends": "./.config/tsconfig.json"
+  "extends": "./.config/tsconfig.json",
+  "compilerOptions": {
+    // Tests live outside src, so the root must cover both folders
+    "rootDir": "."
+  },
+  "include": ["src", "tests", ".config/types"]
 }

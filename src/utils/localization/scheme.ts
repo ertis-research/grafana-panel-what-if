@@ -1,5 +1,11 @@
 export interface IPanel {
     step: string
+    /** Screen shown when the panel has no models configured yet */
+    _emptyState: {
+        title: string
+        description: string
+        docsButton: string
+    }
     _step1: {
         selectModel: string
     }
@@ -151,6 +157,8 @@ export interface IEditors {
     minImportRangeTooltip: string
     minImportRangePlaceholder: string
     minImportRangeInvalid: string
+    allowFutureDates: string
+    allowFutureDatesTooltip: string
     timeFormat: string
     timeFormatIso: string
     timeFormatEpochSeconds: string

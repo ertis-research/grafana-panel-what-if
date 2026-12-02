@@ -1,7 +1,7 @@
 import { FieldType, PanelData, toDataFrame } from '@grafana/data';
 import Papa from 'papaparse';
-import { csvTimeSeriesToData, timeSeriesDataToCSV } from './csv';
-import { getTimeSeriesFromQuery } from './grafana';
+import { csvTimeSeriesToData, timeSeriesDataToCSV } from 'utils/datasources/csv';
+import { getTimeSeriesFromQuery } from 'utils/datasources/grafana';
 import {
     alignPredictionTimestamps,
     appendSeriesModifier,
@@ -14,10 +14,10 @@ import {
     hasLineModifications,
     parseTimeSeriesOutput,
     prepareTimeSeriesScenarios,
-} from './timeSeries';
-import { ModelDefault } from '../default';
-import { idDefault, idNew } from '../constants';
-import { Calc, IData, IDataCollection, IFormat, IModel, ISeriesModifier, SeriesModifierOperation } from '../types';
+} from 'utils/datasources/timeSeries';
+import { ModelDefault } from 'utils/default';
+import { idDefault, idNew } from 'utils/constants';
+import { Calc, IData, IDataCollection, IFormat, IModel, ISeriesModifier, SeriesModifierOperation } from 'utils/types';
 
 const DAY = 24 * 3600 * 1000;
 const T0 = Date.UTC(2026, 0, 1);
@@ -188,6 +188,15 @@ describe('getTimeSeriesFromQuery', () => {
         const res = getTimeSeriesFromQuery({ series: [frame] } as unknown as PanelData, 'Q', { ...model, columnTag: '' });
         expect(res.data.map((d) => d.id)).toEqual(['A', 'B']);
         expect(res.data[1].raw_values).toEqual([20, 20, 30]);
+    });
+
+    it.each([
+        ['no columns', []],
+        ['no rows', [{ name: 'other', type: FieldType.string, values: [] }]],
+    ])('treats a frame with %s as no data instead of a missing column', (_case, fields) => {
+        const frame = toDataFrame({ refId: 'Q', fields });
+        const res = getTimeSeriesFromQuery({ series: [frame] } as unknown as PanelData, 'Q', { ...model, columnTime: '_time' });
+        expect(res).toEqual({ timestamps: [], data: [] });
     });
 
     it('throws when the time column is missing', () => {

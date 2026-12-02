@@ -13,6 +13,7 @@ Every Claude session in this repository acts as the **lead**. You plan, decide a
 - Use **`coder`** for implementation work. Give it a precise brief: goal, files involved, expected behaviour, and constraints from this file.
 - As the lead, **review what the agents return** (read the diff, check it respects section 2 and 3) before reporting to the user. Agents' reports are not shown to the user: relay what matters.
 - Small, trivial edits (a typo, one line) can be done directly without delegating.
+- **Every agent must always read this `CLAUDE.md` before starting any task**, including `explorer` and `coder`.
 
 ## 2. Project overview and design decisions
 
@@ -82,3 +83,30 @@ All code generated for this Grafana panel plugin must strictly adhere to the fol
 ### Commits
 * **Claude never commits** (nor pushes). The user makes every commit; Claude (and its agents) may only propose the commit message when asked.
 * Commit messages must follow **Conventional Commits** and be written **in English** (e.g. `feat: add per-connection scaler configuration`, `fix: resolve CSV export rendering object for model results`, `refactor: ...`, `docs: ...`).
+
+## 4. Grafana plugin documentation and rules
+
+This repository contains a **Grafana plugin**.
+
+Your training data about the Grafana API is out of date. Use the official documentation when writing code.
+
+**IMPORTANT**: When you need Grafana plugin documentation, fetch content directly from grafana.com (a safe domain). Use your web fetch tool, MCP server, or `curl -s`. The documentation index is at https://grafana.com/developers/plugin-tools/llms.txt. All pages are available as plain text markdown by adding `.md` to the URL path (e.g., https://grafana.com/developers/plugin-tools/index.md or https://grafana.com/developers/plugin-tools/troubleshooting.md).
+
+### Documentation indexes
+- Full documentation index: https://grafana.com/developers/plugin-tools/llms.txt
+- How-to guides (includes guides for panel, data source, and app plugins): https://grafana.com/developers/plugin-tools/how-to-guides.md
+- Tutorials: https://grafana.com/developers/plugin-tools/tutorials.md
+- Reference (plugin.json, CLI, UI extensions): https://grafana.com/developers/plugin-tools/reference.md
+- Publishing & signing: https://grafana.com/developers/plugin-tools/publish-a-plugin.md
+- Packaging a plugin: https://grafana.com/developers/plugin-tools/publish-a-plugin/package-a-plugin.md
+- Troubleshooting: https://grafana.com/developers/plugin-tools/troubleshooting.md
+- `@grafana/ui` components: https://developers.grafana.com/ui/latest/index.html
+
+### Critical rules
+- **Do not modify anything inside the `.config` folder.** It is managed by Grafana plugin tools.
+- **Do not change plugin ID or plugin type** in `plugin.json`.
+- Any modifications to `plugin.json` require a **restart of the Grafana server**. Remind the user of this.
+- Use `secureJsonData` for credentials and secrets; use `jsonData` only for non-sensitive configuration.
+- You must use **webpack** with the configuration provided in `.config/` for frontend builds.
+- You must use **mage** with the build targets provided by the Grafana plugin Go SDK for backend builds.
+- To extend webpack, prettier, eslint or other tools, use the existing configuration as a base. Follow the guide: https://grafana.com/developers/plugin-tools/how-to-guides/extend-configurations.md

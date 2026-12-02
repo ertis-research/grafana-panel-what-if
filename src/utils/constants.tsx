@@ -18,6 +18,9 @@ export const variableOutputTime = '$output-time'
 export const idDefault = 'basic_defaultData'
 export const idNew = 'basic_newValue'
 
+/** Documentation opened from the empty state shown when the panel has no models */
+export const DOCS_URL = "https://github.com/ertis-research/grafana-panel-what-if/blob/master/README.md"
+
 export const infinityDatasourceType = 'yesoreyeram-infinity-datasource'
 
 export enum Steps {
