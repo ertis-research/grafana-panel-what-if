@@ -1,6 +1,6 @@
 import { Alert, Button, DatePickerWithInput, InlineLabel, Select, TimeOfDayPicker, useTheme2, VerticalGroup } from '@grafana/ui'
 import React, { FormEvent, useContext, useEffect, useState } from 'react'
-import { Context, dateTimeLocalToString, dateTimeToString, dateTimeToTimestamp, dateToString, disabledByJS, formatDurationMs, futureDate, isTimeSeriesModel, parseDurationToMs } from 'utils/utils'
+import { Context, dateTimeLocalToString, dateTimeToString, dateTimeToTimestamp, dateToString, disabledByJS, formatDurationMs, futureDate, getLastImportableDate, isTimeSeriesModel, parseDurationToMs } from 'utils/utils'
 import { IData, IDataCollection, IInterval, IModel } from 'utils/types'
 import { getArrayOfData, getExtraInfo, getTimeSeriesFromQuery, saveVariableValue } from 'utils/datasources/grafana'
 import { AppEvents, DataQueryError, dateTime, DateTime, EventBus, LoadingState, PanelData, SelectableValue } from '@grafana/data'
@@ -44,7 +44,8 @@ export const ImportData: React.FC<Props> = ({ model, collections, addCollection,
 
     const hasRange = model !== undefined && model.varTimeStart !== undefined && model.queryRangeId !== undefined
     const isTimeSeries = isTimeSeriesModel(model)
-    const allowFutureDates = model?.allowFutureDates === true
+    // Last day the calendars allow (undefined = no limit), computed once per render
+    const lastImportableDate = getLastImportableDate(model)
 
     // Optional minimum span for range imports. All the related logic is gated on it being configured and valid.
     const minRangeMs = parseDurationToMs(model?.minImportRange)
@@ -297,25 +298,25 @@ export const ImportData: React.FC<Props> = ({ model, collections, addCollection,
         setDisabledButton(newDisabledButton || rangeTooShort)
     }, [context.actualStep, fileCSV, dateTimeInput, dateTimeInputStart, mode, selectedGrafanaVariable, isTimeSeries, hasRange, rangeTooShort])
 
-    // Switching to a model that does not allow future dates must not leave a future selection that its calendars
-    // could not have produced. Only days after today are reset: a later hour within today is still valid.
+    // Switching to a model with a stricter future limit must not leave a selection that its calendars
+    // could not have produced. Only days after the limit are reset: a later hour within the last day is still valid.
     useEffect(() => {
-        if (model === undefined || allowFutureDates) {
+        const lastDate = getLastImportableDate(model)
+        if (model === undefined || lastDate === undefined) {
             return
         }
-        const endOfToday = dateTime().endOf('day')
         // DateTime is mutable (moment), so every state value gets its own instance
         const newNow = () => dateTime()
         const oneHourAgo = () => dateTime().subtract(1, 'hour')
-        if (endOfToday.isBefore(dateTimeInput)) {
-            log.info("[Import data] Selected date is in the future and the model does not allow it. Resetting to now.")
+        if (lastDate.isBefore(dateTimeInput)) {
+            log.info("[Import data] Selected date is beyond the limit allowed by the model. Resetting to now.")
             const resetTime = newNow()
             setDateTimeInput(resetTime)
             if (!dateTimeInputStart.isBefore(resetTime)) {
                 setDateTimeInputStart(oneHourAgo())
             }
-        } else if (endOfToday.isBefore(dateTimeInputStart)) {
-            log.info("[Import data] Start date is in the future and the model does not allow it. Resetting.")
+        } else if (lastDate.isBefore(dateTimeInputStart)) {
+            log.info("[Import data] Start date is beyond the limit allowed by the model. Resetting.")
             setDateTimeInputStart(oneHourAgo())
         }
     }, [model])
@@ -468,7 +469,7 @@ export const ImportData: React.FC<Props> = ({ model, collections, addCollection,
         <DatePickerWithInput
             onChange={(d) => handleOnChangeDate(d, dateTimeInput, setDateTimeInput)}
             value={dateTimeInput?.toDate()}
-            maxDate={allowFutureDates ? undefined : new Date()}
+            maxDate={lastImportableDate?.toDate()}
             disabled={disabled}
             className='fullWidth'
             closeOnSelect
@@ -485,16 +486,16 @@ export const ImportData: React.FC<Props> = ({ model, collections, addCollection,
     </div>
 
     // Limit the pickers so the minimum span can be reached; without the option they keep the original limits.
-    // Both are capped by "now" so the pickers never get an impossible window (the warning covers that case).
-    // Models that allow future dates drop the cap at "now" and only keep the minimum span constraint.
-    const now = new Date()
-    const startPickerMaxDate = allowFutureDates
-        ? (minRangeMs !== undefined ? new Date(dateTimeInput.valueOf() - minRangeMs) : undefined)
-        : (minRangeMs !== undefined ? new Date(Math.min(now.getTime(), dateTimeInput.valueOf() - minRangeMs)) : now)
-    const stopPickerMinDate = allowFutureDates
-        ? (minRangeMs !== undefined ? new Date(dateTimeInputStart.valueOf() + minRangeMs) : undefined)
-        : (minRangeMs !== undefined ? new Date(Math.min(now.getTime(), dateTimeInputStart.valueOf() + minRangeMs)) : undefined)
-    const stopPickerMaxDate = allowFutureDates ? undefined : now
+    // Both are capped by the model's last importable day, so the pickers never get an impossible window (the
+    // warning covers that case). Without a future limit there is no cap.
+    const lastImportableMs = lastImportableDate?.valueOf() ?? Infinity
+    const startPickerMaxDate = minRangeMs !== undefined
+        ? new Date(Math.min(lastImportableMs, dateTimeInput.valueOf() - minRangeMs))
+        : lastImportableDate?.toDate()
+    const stopPickerMinDate = minRangeMs !== undefined
+        ? new Date(Math.min(lastImportableMs, dateTimeInputStart.valueOf() + minRangeMs))
+        : undefined
+    const stopPickerMaxDate = lastImportableDate?.toDate()
 
     const ImportDatetimeRange = <div style={{ width: '100%', display: 'flex' }}>
         <div style={{ width: '50%' }}>

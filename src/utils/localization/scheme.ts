@@ -159,6 +159,9 @@ export interface IEditors {
     minImportRangeInvalid: string
     allowFutureDates: string
     allowFutureDatesTooltip: string
+    maxFutureTime: string
+    maxFutureTimeTooltip: string
+    maxFutureTimePlaceholder: string
     timeFormat: string
     timeFormatIso: string
     timeFormatEpochSeconds: string

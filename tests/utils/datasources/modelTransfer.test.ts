@@ -160,6 +160,14 @@ describe('allowFutureDates', () => {
     });
 });
 
+describe('maxFutureTime', () => {
+    it('survives export and import', () => {
+        const text = JSON.stringify(buildModelExportFile(buildModel({ allowFutureDates: true, maxFutureTime: '11M' })));
+        const { model } = prepareImportedModel(parseModelImportFile(text), environment);
+        expect(model.maxFutureTime).toBe('11M');
+    });
+});
+
 describe('collectMissingLibraryEntries', () => {
     it('returns only unknown entries, deduplicated and ignoring empty ids', () => {
         const models = [

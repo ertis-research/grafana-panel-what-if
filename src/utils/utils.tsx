@@ -1,4 +1,4 @@
-import { DataFrame, DateTime, rangeUtil } from '@grafana/data'
+import { DataFrame, DateTime, dateTime, DurationUnit, rangeUtil } from '@grafana/data'
 import log from 'utils/logger'
 import { createContext } from 'react'
 import { ContextDefault } from './default'
@@ -185,6 +185,31 @@ export const parseDurationToMs = (duration?: string): number | undefined => {
     return (Number.isFinite(ms) && ms > 0) ? ms : undefined
   } catch (error) {
     log.warn(`[parseDurationToMs] Invalid duration "${duration}", it will be ignored.`, error)
+    return undefined
+  }
+}
+
+/**
+ * Last day (end of day) the import calendars of step 2 let the user pick for a model.
+ * - Future dates not allowed: end of today.
+ * - Allowed without a valid `maxFutureTime`: `undefined` (no limit).
+ * - Allowed with `maxFutureTime`: today plus that time, using calendar months/years, until the end of that day.
+ * The calendars work with whole days, so the limit is rounded up to the end of the day.
+ */
+export const getLastImportableDate = (model?: IModel, now: DateTime = dateTime()): DateTime | undefined => {
+  if (model?.allowFutureDates !== true) {
+    return dateTime(now).endOf('day')
+  }
+  if (parseDurationToMs(model.maxFutureTime) === undefined) {
+    return undefined
+  }
+  try {
+    // describeInterval gives the number and unit apart, so "11M" can be added as calendar months
+    // (parseDurationToMs only gives 30-day months). DateTime is mutable, hence the copy of `now`.
+    const { count, type } = rangeUtil.describeInterval(model.maxFutureTime!.trim())
+    return dateTime(now).add(count, type as DurationUnit).endOf('day')
+  } catch (error) {
+    log.warn(`[getLastImportableDate] Invalid maxFutureTime "${model.maxFutureTime}", no limit applied.`, error)
     return undefined
   }
 }

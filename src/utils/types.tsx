@@ -240,6 +240,12 @@ export interface IModel {
    * Undefined means false, so panels saved before this option keep their behaviour.
    */
   allowFutureDates?: boolean,
+  /**
+   * Optional upper limit for the future dates selectable in the import calendars, as a Grafana duration
+   * string counted from today (e.g. "11M", "30d", "1y"). Months and years are calendar based, and the whole
+   * last day is included. Only used when `allowFutureDates` is true; undefined, empty or invalid means no limit.
+   */
+  maxFutureTime?: string,
   tags: ITag[],
   preprocess?: string,
   scaler?: IScaler,

@@ -142,6 +142,7 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
             format: selectedFormat?.value,
             extraCalc: extraCalcsData,
             minImportRange: (currentModel.minImportRange ?? "").trim() !== "" ? currentModel.minImportRange?.trim() : undefined,
+            maxFutureTime: (currentModel.maxFutureTime ?? "").trim() !== "" ? currentModel.maxFutureTime?.trim() : undefined,
             preprocess: code,
             method: undefined,
             url: undefined,
@@ -312,6 +313,7 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
     const startVarError = startVarClashes ? "Variables have to be different" : editorMessages.requiredForTimeSeries
     const startVarInvalid = startVarClashes || (isTimeSeries && selectedVarTimeStart?.value === undefined)
 
+    const maxFutureTimeInvalid = (currentModel.maxFutureTime ?? "").trim() !== "" && parseDurationToMs(currentModel.maxFutureTime) === undefined
     const minImportRangeInvalid = (currentModel.minImportRange ?? "").trim() !== "" && parseDurationToMs(currentModel.minImportRange) === undefined
 
     return <div>
@@ -448,6 +450,9 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
                         <InlineField label={editorMessages.allowFutureDates} tooltip={editorMessages.allowFutureDatesTooltip} labelWidth={20} disabled={disabled} grow style={{ display: 'flex', alignItems: 'center' }}>
                             <Checkbox {...register("allowFutureDates")} disabled={disabled} value={currentModel.allowFutureDates ?? false} onChange={() => handleOnChangeModelCheckBox('allowFutureDates')} />
                         </InlineField>
+                        {currentModel.allowFutureDates && <InlineField label={editorMessages.maxFutureTime} tooltip={editorMessages.maxFutureTimeTooltip} labelWidth={20} disabled={disabled} grow invalid={maxFutureTimeInvalid} error={editorMessages.minImportRangeInvalid}>
+                            <Input {...register("maxFutureTime")} disabled={disabled} value={currentModel.maxFutureTime ?? ""} placeholder={editorMessages.maxFutureTimePlaceholder} onChange={handleOnChangeModel} />
+                        </InlineField>}
                         {/* Time series: a long format needs the tags column, a wide format (one column per tag) leaves it empty */}
                         <InlineField label="Tags column" labelWidth={20} grow disabled={disabled} required={!isTimeSeries}>
                             <Input {...register("columnTag")} disabled={disabled} required={!isTimeSeries} value={currentModel.columnTag} onChange={handleOnChangeModel} />
