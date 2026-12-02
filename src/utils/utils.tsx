@@ -9,15 +9,35 @@ import { messages_en } from './localization/en'
 
 export const Context = createContext<IContext>(ContextDefault)
 
-export const tagsToSelect = (tags: ITag[]): ISelect[] => {
-  return tags.map((tag: ITag) => {
-    return {
-      label: tag.id,
-      value: tag.id,
-      description: tag.description
-    }
-  })
+/**
+ * Returns a copy of the tag in the current format. Legacy tags (no `name`) used `description` as the display
+ * name, so it moves to `name` and `description` is removed. Idempotent: tags that already have `name` are
+ * returned unchanged (as a copy), so new tags with an empty `name` are never reinterpreted.
+ */
+export const migrateTag = (tag: ITag): ITag => {
+  if (tag.name !== undefined) {
+    return { ...tag }
+  }
+  const { description, ...rest } = tag
+  return { ...rest, name: description ?? '' }
 }
+
+/**
+ * Migrates a list of tags. Tolerates `undefined` and leaves non-object entries of malformed imports
+ * untouched so the caller (not this helper) decides how to report them.
+ */
+export const migrateTags = (tags: ITag[] | undefined): ITag[] => {
+  if (!Array.isArray(tags)) {
+    return []
+  }
+  return tags.map((tag) => (typeof tag === 'object' && tag !== null) ? migrateTag(tag) : tag)
+}
+
+/** Hover text of a tag: its description, or '' when it has none (in legacy tags `description` is the name). */
+export const getTagDescription = (tag: ITag): string => migrateTag(tag).description?.trim() ?? ''
+
+/** Visible label of a tag: its name (legacy tags included), or the id when it has no name. */
+export const getTagLabel = (tag: ITag): string => migrateTag(tag).name?.trim() || tag.id
 
 export const modelsToSelect = (models: IModel[]): ISelect[] => {
   return models.filter((m) => m.active || m.active === undefined).map((model: IModel) => {

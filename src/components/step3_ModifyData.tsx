@@ -1,9 +1,10 @@
 import { AppEvents, SelectableValue } from '@grafana/data';
 import { Checkbox, Field, HorizontalGroup, Icon, Input, Select, CustomScrollbar, useTheme2, ToolbarButton, ButtonGroup, InlineField, InlineSwitch, Button } from '@grafana/ui';
 import React, { useContext, useState, useEffect, ChangeEvent } from 'react';
-import { Context, defaultIfUndefined, collectionsToSelect, groupBy, deepCopy, futureDate } from '../utils/utils'
+import { Context, defaultIfUndefined, collectionsToSelect, groupBy, deepCopy, futureDate, migrateTags } from '../utils/utils'
 import { ICategory, IModel, ISelect, ITag, IInterval, IDataCollection, IData, Colors, IntervalColors, IntervalTypeEnum } from '../utils/types'
 import { Steps } from 'utils/constants';
+import { TagHeader } from './tagHeader';
 import { CollectionDefault, IntervalDefault } from 'utils/default';
 import { getAppEvents, locationService } from '@grafana/runtime';
 import { saveVariableValue } from 'utils/datasources/grafana';
@@ -97,7 +98,7 @@ export const ModifyData: React.FC<Props> = ({ model, collections, deleteCollecti
         if (searchInputValue) {
             setFilteredTags(visibleTags.filter(t => !searchInputValue
                 || t.id.toLowerCase().includes(searchInputValue.toLowerCase())
-                || t.description && t.description.toLowerCase().includes(searchInputValue.toLowerCase())))
+                || t.name && t.name.toLowerCase().includes(searchInputValue.toLowerCase())))
         } else {
             setFilteredTags(visibleTags)
         }
@@ -207,7 +208,7 @@ export const ModifyData: React.FC<Props> = ({ model, collections, deleteCollecti
     useEffect(() => {
         if (model && model.tags) {
             log.debug("[Modify data] Model changed. Updating tags...");
-            setTags(deepCopy(model.tags))
+            setTags(migrateTags(deepCopy(model.tags)))
         }
     }, [model])
 
@@ -282,8 +283,7 @@ export const ModifyData: React.FC<Props> = ({ model, collections, deleteCollecti
         const findRes = currentCol.data.find((d) => d.id === tag.id)
         const data: IData = (findRes) ? findRes : { id: tag.id, set_percentage: false }
         return <div className='col-6 col-md-6 col-lg-6 col-xl-4'>
-            <p className='noSpaceBottom id wrap-hidden' title={tag.id} style={{ color: theme.colors.text.secondary }}>{tag.id}</p>
-            <p className="noSpaceBottom description wrap-hidden" title={tag.description} style={{ color: (data.default_value === undefined && data.new_value === undefined && currentCollIdx !== undefined) ? theme.colors.error.text : theme.colors.text.primary }}>{(tag.description) ? tag.description : <br />}</p>
+            <TagHeader tag={tag} isMissingData={data.default_value === undefined && data.new_value === undefined && currentCollIdx !== undefined} />
             <Field>
                 <HorizontalGroup>
                     <Input width={8} value={defaultIfUndefined(data.default_value, "")} disabled type='text' />

@@ -3,7 +3,7 @@ import { AppEvents, SelectableValue, StandardEditorContext } from "@grafana/data
 import { FormatTags, IExtraCalc, IFormat, IModel, IModelConnection, ISelect, ITag, ModelType } from 'utils/types';
 import { Alert, Button, Checkbox, CodeEditor, ConfirmButton, ControlledCollapse, Form, FormAPI, HorizontalGroup, InlineField, Input, InputControl, MultiSelect, RadioButtonGroup, Select, useTheme2 } from '@grafana/ui';
 import { ModelConnectionDefault, ModelDefault } from 'utils/default';
-import { dataFrameToOptions, enumToSelect, extraCalcToOptions, formatsToOptions, getMessagesByLanguage, isTimeSeriesModel, parseDurationToMs } from 'utils/utils'
+import { dataFrameToOptions, enumToSelect, extraCalcToOptions, formatsToOptions, getMessagesByLanguage, isTimeSeriesModel, migrateTags, parseDurationToMs } from 'utils/utils'
 import { TagsForm } from './tagsForm';
 import { Mode } from 'utils/constants';
 import { css } from '@emotion/css';
@@ -59,7 +59,7 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
 
     const updateCurrentState = () => {
         setCurrentModel(model)
-        setCurrentTags(model.tags)
+        setCurrentTags(migrateTags(model.tags))
         setSelectedQuery({ label: model.queryId, value: model.queryId })
         if (model.queryRangeId !== undefined) setSelectedQueryRange({ label: model.queryRangeId, value: model.queryRangeId })
         if (model.extraInfo !== undefined) setSelectedExtraInfo({ label: model.extraInfo, value: model.extraInfo })
@@ -546,7 +546,7 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
         }}
         </Form>
         <ControlledCollapse label="Model input tags" collapsible isOpen={false} className={css({ color: useTheme2().colors.text.primary })}>
-            <TagsForm currentTags={currentTags} setCurrentTags={setCurrentTags} disabled={disabled} />
+            <TagsForm currentTags={currentTags} setCurrentTags={setCurrentTags} disabled={disabled} messages={editorMessages} />
         </ControlledCollapse>
         <ControlledCollapse label="Pre-process of input data (optional)" collapsible isOpen={false} className={css({ color: useTheme2().colors.text.primary })}>
             <InlineField label='Scaler' labelWidth={12} disabled={disabled} grow>

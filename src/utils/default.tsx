@@ -71,6 +71,7 @@ export const ModelDefault: IModel = {
 
 export const TagDefault: ITag = {
     id: "",
+    name: "",
     category: "default",
     readOnly: false,
     visible: true

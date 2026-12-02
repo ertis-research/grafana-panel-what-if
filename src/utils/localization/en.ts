@@ -132,7 +132,6 @@ export const messages_en: ILocalization = {
             legendModified: "{line} modified",
             legendManualChange: "Manual change",
             legendModifierChange: "Modifier change",
-            toggleInputLine: "Show/hide input line {line}",
             inputLinesLabel: "Input:",
             withOriginalData: "original data",
             withModifiedData: "modified data",
@@ -211,6 +210,8 @@ export const messages_en: ILocalization = {
         importIssueCredentialsRemoved: "Credentials are never imported, enter them again in the connection: ",
         moveUp: "Move up",
         moveDown: "Move down",
-        hidden: "Hidden"
+        hidden: "Hidden",
+        tagName: "Name",
+        tagDescription: "Description"
     }
 }

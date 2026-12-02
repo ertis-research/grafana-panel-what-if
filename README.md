@@ -200,7 +200,7 @@ When modifying data ([step 3](#step-3-modify-data)) the list of tags can be filt
 - **Order and distinction by category:** In the configuration of the tags used by the model, it is possible to define a category and a priority for each tag. The distribution and order of the tags will depend on the *Show categories* switch.
   - If *enabled*, tags will be grouped by category and ordered within each group from highest to lowest priority. 
   - If *deactivated*, tags will not be grouped and will be sorted from highest to lowest priority taking into account all tags.
-- **Search by text:** Just below the range definition, there is a search field where it is possible to enter text. When you do so, the tags displayed will be automatically filtered by **those whose identifier or description contains this text without distinguishing between upper and lower case**.
+- **Search by text:** Just below the range definition, there is a search field where it is possible to enter text. When you do so, the tags displayed will be automatically filtered by **those whose identifier or name contains this text without distinguishing between upper and lower case**.
 
 #### Interval behaviour
 
@@ -322,7 +322,7 @@ By clicking on the *Add data* button the file will be processed and its data wil
 
 #### Lack of data
 
-After importing data from [step 2](#step-2-import-data), it is possible that data for some tags may be missing. Tags with no original value will be marked with the description in red. In order to predict the data collection, it **will be mandatory to fill in the new value field for these tags**. Once the field is filled in, the description of the tag will change to its default colour.
+After importing data from [step 2](#step-2-import-data), it is possible that data for some tags may be missing. Tags with no original value will be marked with the name in red. In order to predict the data collection, it **will be mandatory to fill in the new value field for these tags**. Once the field is filled in, the name of the tag will change to its default colour.
 
 In case of missing data is **not corrected** for all tags, when predicting, a message will appear in the upper right corner indicating the affected tags and the identifier of the collection that contains them.
 
@@ -441,7 +441,10 @@ Each tag can have the following information:
 - **ID** (required): Identifier of the tag.
 - **Category** (optional): Category of the tag. It allows to group the different tags in categories to find them easily when modifying ([step 3](#step-3-modify-data)). This field is case sensitive. The same text must be entered in those tags that will belong to the same category. The default category is default.
 - **Priority** (optional): Numeric field indicating the importance of the tag. It is used to order the tags according to the user's preference, taking into account that the tags will be displayed from highest to lowest priority. This order is only visual, **when sending the data to the model they will keep the position given in the configuration**.
-- **Description** (optional): Description of the tag. It is shown next to the identifier in [step 3](#step-3-modify-data) and allows to describe the tag with a more natural name.
+- **Name** (optional): Readable name of the tag. It is shown next to the identifier in [step 3](#step-3-modify-data) and allows to describe the tag with a more natural name. In time series models, lines are labelled with the name, or with the ID if there is no name.
+- **Description** (optional): Longer text about the tag. It is only shown when hovering the tag.
+
+> Tags saved before the *Name* field existed used *Description* as their name. A tag **without** a `name` key is read as an old tag: its description is shown as the name (and converted when the model is saved). When writing the JSON by hand, always include `name` (even as `""`) if the tag has a description that is not its name.
 
 ##### Pre-processing and scaling of input data
 

@@ -131,7 +131,6 @@ export interface IPanel {
         legendModified: string
         legendManualChange: string
         legendModifierChange: string
-        toggleInputLine: string
         inputLinesLabel: string
         withOriginalData: string
         withModifiedData: string
@@ -214,6 +213,8 @@ export interface IEditors {
     moveUp: string
     moveDown: string
     hidden: string
+    tagName: string
+    tagDescription: string
 }
 
 export interface ILocalization {

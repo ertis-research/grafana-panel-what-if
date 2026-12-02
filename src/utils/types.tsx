@@ -96,8 +96,19 @@ export interface IContext {
   options: Options
 }
 
+/**
+ * A model input tag.
+ *
+ * Backward compatibility: tags saved before `name` existed used `description` as the display name.
+ * A tag WITHOUT `name` is therefore legacy and its `description` is read as the name (see `migrateTag`);
+ * a tag WITH `name` (even `""`) is in the new format, where `description` is an optional hover text.
+ * New tags always store `name`, even when empty.
+ */
 export interface ITag {
   id: string,
+  /** Display name shown next to the id. Its absence marks a legacy tag. */
+  name?: string,
+  /** Optional longer text, only shown on hover. In legacy tags it holds the name instead. */
   description?: string,
   category?: string,
   priority?: string

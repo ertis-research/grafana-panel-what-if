@@ -1,5 +1,6 @@
 import { saveAs } from 'file-saver'
 import log from 'utils/logger'
+import { migrateTags } from 'utils/utils'
 import { ModelConnectionDefault, ModelDefault } from 'utils/default'
 import {
     IExtraCalc,
@@ -69,7 +70,7 @@ export const buildModelExportFile = (model: IModel): IModelExportFile => {
         kind: EXPORT_FILE_KIND,
         version: EXPORT_FILE_VERSION,
         exportedAt: new Date().toISOString(),
-        model: { ...modelWithoutLegacy, connections: connectionsWithoutCredentials }
+        model: { ...modelWithoutLegacy, tags: migrateTags(model.tags), connections: connectionsWithoutCredentials }
     }
 }
 
@@ -157,7 +158,7 @@ export const prepareImportedModel = (model: IModel, environment: IModelImportEnv
     }
 
     // Defaults first so optional fields missing in older exports still get a sensible value (backward compatibility)
-    const merged: IModel = { ...ModelDefault, ...model }
+    const merged: IModel = { ...ModelDefault, ...model, tags: migrateTags(model.tags) }
 
     if (merged.id && environment.existingModelIds.includes(merged.id)) {
         reportIssue(ModelImportIssueType.IdAlreadyExists, 'id', merged.id)

@@ -2,8 +2,8 @@ import React, { useContext, useMemo, useRef, useState } from 'react'
 import type uPlot from 'uplot'
 import { colorManipulator } from '@grafana/data'
 import { AxisPlacement, ScaleDirection, ScaleOrientation, VisibilityMode } from '@grafana/schema'
-import { UPlotChart, UPlotConfigBuilder, useTheme2 } from '@grafana/ui'
-import { Context } from 'utils/utils'
+import { Tooltip, UPlotChart, UPlotConfigBuilder, useTheme2 } from '@grafana/ui'
+import { Context, getTagDescription, getTagLabel } from 'utils/utils'
 import { CHART_TIME_ZONE, ChartTooltip, formatChartTime, formatNumber, HoverEntry, LegendEntry, timeAxisConfig, useChartTooltip, useXZoom, ZoomControls } from 'components/timeSeriesChartCommon'
 import { getEffectiveSeries } from 'utils/datasources/timeSeries'
 import { CHART_AREA_MIN_HEIGHT_PX, getChartAreaStyle, PANEL_SECTION_BOTTOM_GAP_PX, useElementSize, usePanelSectionSizing } from 'utils/useElementSize'
@@ -166,6 +166,12 @@ export const TimeSeriesResultPlot: React.FC<Props> = ({ model, collection, activ
 
     /** Hover tooltip: time, then every visible connection (default → new and delta) and the enabled input lines. */
     const hoverTime = (hoverIdx !== null && hoverIdx < plot.xAxis.length) ? (plot.byIndex ? String(plot.xAxis[hoverIdx]) : formatChartTime(plot.xAxis[hoverIdx])) : undefined
+    // Only for display: lines are always identified by the tag id
+    const lineLabel = (tagId: string) => {
+        const tag = model?.tags.find((t) => t.id === tagId)
+        return tag ? getTagLabel(tag) : tagId
+    }
+
     const hoverEntries = (): HoverEntry[] => {
         if (hoverTime === undefined || hoverIdx === null) return []
         const byConnection = new Map<string, { name: string, color: string, def?: number | null, nw?: number | null }>()
@@ -189,7 +195,7 @@ export const TimeSeriesResultPlot: React.FC<Props> = ({ model, collection, activ
         })
         const inputEntries: HoverEntry[] = plot.contextLines.map((l) => {
             const value = l.values[hoverIdx]
-            return { key: 'input-' + l.tagId, color: l.color, name: l.tagId, content: typeof value === 'number' ? formatNumber(value) : '-' }
+            return { key: 'input-' + l.tagId, color: l.color, name: lineLabel(l.tagId), content: typeof value === 'number' ? formatNumber(value) : '-' }
         })
         return [...connectionEntries, ...inputEntries]
     }
@@ -200,11 +206,13 @@ export const TimeSeriesResultPlot: React.FC<Props> = ({ model, collection, activ
 
     const inputChip = (tagId: string, color: string) => {
         const hidden = !shownInputs.includes(tagId)
-        return <button key={'context-' + tagId} type='button' onClick={() => toggleInputLine(tagId)} title={msgs.toggleInputLine.replace('{line}', tagId)}
+        const tag = model?.tags?.find((t) => t.id === tagId)
+        const description = tag ? getTagDescription(tag) : ''
+        return <Tooltip key={'context-' + tagId} show={description === '' ? false : undefined} content={description}><button type='button' aria-pressed={!hidden} onClick={() => toggleInputLine(tagId)}
             style={{ display: 'inline-flex', alignItems: 'center', marginRight: '10px', padding: 0, background: 'none', border: 'none', cursor: 'pointer', fontSize: theme.typography.bodySmall.fontSize, color: hidden ? theme.colors.text.disabled : theme.colors.text.secondary, fontWeight: hidden ? theme.typography.fontWeightRegular : theme.typography.fontWeightBold }}>
             <span style={{ display: 'inline-block', width: '14px', height: 0, marginRight: '4px', borderTop: `2px solid ${colorManipulator.alpha(color, hidden ? 0.25 : 0.6)}` }} />
-            {tagId}
-        </button>
+            {lineLabel(tagId)}
+        </button></Tooltip>
     }
 
     const sectionStyle: React.CSSProperties = {

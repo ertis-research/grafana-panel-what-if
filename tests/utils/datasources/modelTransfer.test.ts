@@ -138,11 +138,29 @@ describe('prepareImportedModel', () => {
         const original = buildModel();
         const text = JSON.stringify(buildModelExportFile(original));
         const { model, issues } = prepareImportedModel(parseModelImportFile(text), environment);
-        expect(model.tags).toEqual(original.tags);
+        expect(model.tags).toEqual([{ ...original.tags[0], name: "" }]);
         expect(model.preprocess).toBe(original.preprocess);
         expect(model.scaler).toEqual(original.scaler);
         expect(model.format).toEqual(format);
         expect(issueTypes(issues)).toEqual([ModelImportIssueType.FormatEmbedded]);
+    });
+});
+
+describe('tag migration', () => {
+    const legacyTags = [{ id: 'T1', description: 'Temperature' }];
+
+    it('export converts legacy tags and keeps new ones', () => {
+        const legacy = buildModelExportFile(buildModel({ tags: legacyTags }));
+        expect(legacy.model.tags).toEqual([{ id: 'T1', name: 'Temperature' }]);
+        const current = [{ id: 'T1', name: '', description: 'Hover' }];
+        expect(buildModelExportFile(buildModel({ tags: current })).model.tags).toEqual(current);
+    });
+
+    it('import converts legacy tags and keeps new ones', () => {
+        const { model } = prepareImportedModel(buildModel({ tags: legacyTags }), environment);
+        expect(model.tags).toEqual([{ id: 'T1', name: 'Temperature' }]);
+        const current = [{ id: 'T1', name: 'Temp', description: 'Hover' }];
+        expect(prepareImportedModel(buildModel({ tags: current }), environment).model.tags).toEqual(current);
     });
 });
 

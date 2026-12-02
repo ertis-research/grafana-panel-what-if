@@ -1,7 +1,7 @@
 import { dateTime } from '@grafana/data';
 import { ModelDefault } from 'utils/default';
-import { getLastImportableDate } from 'utils/utils';
-import { IModel } from 'utils/types';
+import { getLastImportableDate, getTagDescription, getTagLabel, migrateTag, migrateTags } from 'utils/utils';
+import { IModel, ITag } from 'utils/types';
 
 const buildModel = (overrides: Partial<IModel> = {}): IModel => ({ ...ModelDefault, ...overrides });
 const now = () => dateTime('2026-12-02T10:30:00');
@@ -47,5 +47,56 @@ describe('getLastImportableDate', () => {
         getLastImportableDate(buildModel({ allowFutureDates: true, maxFutureTime: '11M' }), reference);
         getLastImportableDate(buildModel({ allowFutureDates: false }), reference);
         expect(fmt(reference)).toBe('2026-12-02 10:30:00');
+    });
+});
+
+describe('migrateTag', () => {
+    it('moves the description of a legacy tag to name', () => {
+        expect(migrateTag({ id: 'T1', description: 'Temperature' })).toEqual({ id: 'T1', name: 'Temperature' });
+        expect(migrateTag({ id: 'T1', description: 'Temperature' })).not.toHaveProperty('description');
+    });
+
+    it('keeps a new tag unchanged, including an empty name', () => {
+        const tag = { id: 'T1', name: '', description: 'Hover text' };
+        expect(migrateTag(tag)).toEqual(tag);
+        expect(migrateTag(tag)).not.toBe(tag);
+    });
+
+    it('gives an empty name to a legacy tag without texts', () => {
+        expect(migrateTag({ id: 'T1' })).toEqual({ id: 'T1', name: '' });
+    });
+
+    it('is idempotent and does not mutate the input', () => {
+        const legacy = { id: 'T1', description: 'Temperature' };
+        const once = migrateTag(legacy);
+        expect(migrateTag(once)).toEqual(once);
+        expect(legacy).toEqual({ id: 'T1', description: 'Temperature' });
+    });
+});
+
+describe('migrateTags', () => {
+    it('tolerates undefined and leaves non-object entries untouched', () => {
+        expect(migrateTags(undefined)).toEqual([]);
+        expect(migrateTags([null, 'x', { id: 'T1', description: 'A' }] as unknown as ITag[])).toEqual([null, 'x', { id: 'T1', name: 'A' }]);
+    });
+});
+
+describe('getTagDescription', () => {
+    it('returns the description only, and nothing for legacy tags or tags with just a name', () => {
+        expect(getTagDescription({ id: 'T1', name: 'Temp', description: 'Inlet' })).toBe('Inlet');
+        expect(getTagDescription({ id: 'T1', description: 'Legacy name' })).toBe('');
+        expect(getTagDescription({ id: 'T1', name: 'Temp' })).toBe('');
+    });
+});
+
+describe('getTagLabel', () => {
+    it('uses the name, also for legacy tags', () => {
+        expect(getTagLabel({ id: 'T1', name: 'Temp', description: 'Inlet' })).toBe('Temp');
+        expect(getTagLabel({ id: 'T1', description: 'Legacy name' })).toBe('Legacy name');
+    });
+
+    it('falls back to the id without a name', () => {
+        expect(getTagLabel({ id: 'T1' })).toBe('T1');
+        expect(getTagLabel({ id: 'T1', name: '  ', description: 'Inlet' })).toBe('T1');
     });
 });

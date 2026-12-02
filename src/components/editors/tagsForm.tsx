@@ -2,14 +2,19 @@ import { Button, CodeEditor, Form, HorizontalGroup, InlineSwitch, FormAPI, Inlin
 import React, { ChangeEvent, useEffect, useState } from 'react'
 import { TagDefault } from 'utils/default'
 import { ITag } from 'utils/types'
+import { IEditors } from 'utils/localization/scheme'
+import { migrateTags } from 'utils/utils'
+import log from 'utils/logger'
 
 interface Props {
     currentTags: ITag[]
     setCurrentTags: any
     disabled: boolean
+    /** Localized texts of the editors (labels of the name and description fields) */
+    messages: IEditors
 }
 
-export const TagsForm = ({ currentTags, setCurrentTags, disabled = false }: Props) => {
+export const TagsForm = ({ currentTags, setCurrentTags, disabled = false, messages }: Props) => {
 
     const [isTagsForm, setIsTagsForm] = useState<boolean>(true) // true = Form, false = JSON
 
@@ -20,21 +25,16 @@ export const TagsForm = ({ currentTags, setCurrentTags, disabled = false }: Prop
     }
 
     const handleOnChangeTag = (event: ChangeEvent<HTMLInputElement>, idx: number) => {
-        const updatedTags: any[] = [...currentTags]
-        updatedTags[idx][event.currentTarget.name] = event.target.value
-        setCurrentTags(updatedTags)
+        const { name, value } = event.currentTarget
+        setCurrentTags(currentTags.map((tag, tagIdx) => tagIdx === idx ? { ...tag, [name]: value } : tag))
     }
 
     const handleOnChangeReadOnly = (idx: number) => {
-        const updatedTags: any[] = [...currentTags]
-        updatedTags[idx].readOnly = (updatedTags[idx].readOnly === undefined) ? true : !updatedTags[idx].readOnly
-        setCurrentTags(updatedTags)
+        setCurrentTags(currentTags.map((tag, tagIdx) => tagIdx === idx ? { ...tag, readOnly: (tag.readOnly === undefined) ? true : !tag.readOnly } : tag))
     }
 
     const handleOnChangeVisible = (idx: number) => {
-        const updatedTags: any[] = [...currentTags]
-        updatedTags[idx].visible = (updatedTags[idx].visible === undefined) ? false : !updatedTags[idx].visible
-        setCurrentTags(updatedTags)
+        setCurrentTags(currentTags.map((tag, tagIdx) => tagIdx === idx ? { ...tag, visible: (tag.visible === undefined) ? false : !tag.visible } : tag))
     }
 
     const handleOnClickAddTag = () => {
@@ -63,11 +63,16 @@ export const TagsForm = ({ currentTags, setCurrentTags, disabled = false }: Prop
                                 </InlineField>
                             </InlineFieldRow>
                             <InlineFieldRow style={{ width: '100%' }}>
-                                <InlineField label="Description" labelWidth={10} grow disabled={disabled}>
-                                    <Input name='description' value={tag.description} disabled={disabled} onChange={(e: ChangeEvent<HTMLInputElement>) => handleOnChangeTag(e, idx)} />
+                                <InlineField label={messages.tagName} labelWidth={10} grow disabled={disabled}>
+                                    <Input name='name' value={tag.name} disabled={disabled} onChange={(e: ChangeEvent<HTMLInputElement>) => handleOnChangeTag(e, idx)} />
                                 </InlineField>
                                 <InlineField label="Priority" labelWidth={10} disabled={disabled}>
                                     <Input name='priority' value={tag.priority} type='number' width={20} disabled={disabled} onChange={(e: ChangeEvent<HTMLInputElement>) => handleOnChangeTag(e, idx)} />
+                                </InlineField>
+                            </InlineFieldRow>
+                            <InlineFieldRow style={{ width: '100%' }}>
+                                <InlineField label={messages.tagDescription} labelWidth={10} grow disabled={disabled}>
+                                    <Input name='description' value={tag.description} disabled={disabled} onChange={(e: ChangeEvent<HTMLInputElement>) => handleOnChangeTag(e, idx)} />
                                 </InlineField>
                             </InlineFieldRow>
                             <InlineFieldRow style={{ width: '100%', marginBottom: '10px' }}>
@@ -100,7 +105,16 @@ export const TagsForm = ({ currentTags, setCurrentTags, disabled = false }: Prop
         value={JSON.stringify(currentTags, undefined, 4)}
         height={200}
         onBlur={(c) => {
-            setCurrentTags(JSON.parse(c))
+            // Legacy lists (description used as name) can be pasted; they are converted to the current format
+            try {
+                const parsed = JSON.parse(c)
+                if (!Array.isArray(parsed)) {
+                    throw new Error('The tags JSON must be a list')
+                }
+                setCurrentTags(migrateTags(parsed))
+            } catch (error) {
+                log.warn('[TagsForm] Invalid tags JSON, keeping the previous tags', error)
+            }
         }}
         showLineNumbers={true}
         showMiniMap={false}

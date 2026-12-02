@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.2 (2026-12-02)
+
+- Added a _Name_ field to tags; _Description_ is now an optional text shown on hover. Existing tags keep their text as the name.
+- Tags are searched by ID and name.
+- Time series lines are labelled with the tag name (or the ID if it has none).
+
 ## 1.7.1 (2026-12-02)
 
 - Added a getting started screen when the panel has no models, instead of failing.

@@ -4,7 +4,7 @@ import { AppEvents, colorManipulator, dateTimeFormat, SelectableValue } from '@g
 import { getAppEvents, locationService } from '@grafana/runtime'
 import { AxisPlacement, ScaleDirection, ScaleOrientation, VisibilityMode } from '@grafana/schema'
 import { Alert, Badge, Button, ConfirmModal, CustomScrollbar, Field, Icon, IconButton, Input, Modal, RadioButtonGroup, Select, Tooltip, UPlotChart, UPlotConfigBuilder, useTheme2 } from '@grafana/ui'
-import { Context, collectionsToSelect, futureDate, round } from 'utils/utils'
+import { Context, collectionsToSelect, futureDate, getTagDescription, getTagLabel, round } from 'utils/utils'
 import { Calc, IData, IDataCollection, IModel, ISelect, ISeriesModifier, ITag, SeriesModifierOperation, SeriesPointState } from 'utils/types'
 import { Steps } from 'utils/constants'
 import { saveVariableValue } from 'utils/datasources/grafana'
@@ -131,6 +131,8 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
     }, [model, collection, timestamps, theme])
 
     const activeLine = plotTags.find((p) => p.tag.id === activeTagId) ?? plotTags[0]
+    // Only for display: lines are always identified by the tag id
+    const activeLineLabel = activeLine ? getTagLabel(activeLine.tag) : ''
 
     // Values of the active line as they are drawn (including the drag in progress)
     const activeValues: Array<number | null> = useMemo(() => {
@@ -323,7 +325,7 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
                 return [min - pad, max + pad]
             }
         })
-        builder.addAxis({ scaleKey: ACTIVE_SCALE, placement: AxisPlacement.Left, theme, color: activeLine.color, label: activeLine.tag.id })
+        builder.addAxis({ scaleKey: ACTIVE_SCALE, placement: AxisPlacement.Left, theme, color: activeLine.color, label: activeLineLabel })
 
         plotTags.forEach((p) => {
             const isActive = p.tag.id === activeLine.tag.id
@@ -390,7 +392,7 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
 
         return builder
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [activeTagKey, plotSignature, timestamps, theme, zoom.attach, zoom.xRange, chartTooltip.update])
+    }, [activeTagKey, activeLineLabel, plotSignature, timestamps, theme, zoom.attach, zoom.xRange, chartTooltip.update])
 
     /** Point of the active line (modified or not) within the hit radius of the mouse, with the mouse Y in px; null when none. */
     const findPointAt = (u: uPlot, clientX: number, clientY: number): { idx: number, top: number } | null => {
@@ -535,15 +537,15 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
                     ({state === 'manual' ? tsMsgs.sourceManual : tsMsgs.sourceModifier})
                 </span>
             </>
-        return [{ key: activeLine.tag.id, color: activeLine.color, name: activeLine.tag.id, content }]
+        return [{ key: activeLine.tag.id, color: activeLine.color, name: activeLineLabel, content }]
     }
 
     /** Legend of the drawn elements of the active line; the markers are dimmed while there are no such points. */
     const activeLineLegend = () => {
         if (!activeLine) return null
         return <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', fontSize: theme.typography.bodySmall.fontSize }}>
-            <LegendEntry kind='dashed' color={colorManipulator.alpha(activeLine.color, 0.7)} text={tsMsgs.legendOriginal.replace('{line}', activeLine.tag.id)} />
-            <LegendEntry kind='solid' color={activeLine.color} text={tsMsgs.legendModified.replace('{line}', activeLine.tag.id)} />
+            <LegendEntry kind='dashed' color={colorManipulator.alpha(activeLine.color, 0.7)} text={tsMsgs.legendOriginal.replace('{line}', () => activeLineLabel)} />
+            <LegendEntry kind='solid' color={activeLine.color} text={tsMsgs.legendModified.replace('{line}', () => activeLineLabel)} />
             <LegendEntry kind='marker-big' color={theme.colors.warning.main} text={tsMsgs.legendManualChange} dimmed={!activeStates.includes('manual')} />
             <LegendEntry kind='marker-small' color={theme.colors.info.main} text={tsMsgs.legendModifierChange} dimmed={!activeStates.includes('modifier')} />
         </div>
@@ -552,7 +554,8 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
     const legend = <div style={{ display: 'flex', flexWrap: 'wrap', gap: theme.spacing(0.5, 1) }}>
         {plotTags.map((p) => {
             const isActive = p.tag.id === activeLine?.tag.id
-            return <button key={p.tag.id} type='button' aria-pressed={isActive} title={p.tag.description ?? p.tag.id} disabled={disabled} onClick={() => setActiveTagId(p.tag.id)}
+            // The Tooltip wraps a span because disabled buttons do not fire hover events
+            return <Tooltip key={p.tag.id} show={getTagDescription(p.tag) === '' ? false : undefined} content={getTagDescription(p.tag)}><span><button type='button' aria-pressed={isActive} disabled={disabled} onClick={() => setActiveTagId(p.tag.id)}
                 style={{
                     // Same text and swatch size as the input line chips of the results chart
                     cursor: disabled ? 'default' : 'pointer', padding: '1px 8px', borderRadius: theme.shape.radius.pill, display: 'flex', alignItems: 'center',
@@ -563,9 +566,9 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
                     fontWeight: isActive ? theme.typography.fontWeightBold : theme.typography.fontWeightRegular
                 }}>
                 <span style={{ display: 'inline-block', width: '14px', height: '2px', marginRight: '4px', backgroundColor: p.color, opacity: isActive ? 1 : 0.35 }} />
-                {p.tag.id}
+                {getTagLabel(p.tag)}
                 {hasLineModifications(p.data) && <span style={{ display: 'inline-block', width: '7px', height: '7px', borderRadius: '50%', marginLeft: '4px', backgroundColor: theme.colors.warning.main }} />}
-            </button>
+            </button></span></Tooltip>
         })}
     </div>
 
@@ -692,7 +695,7 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
         ? { id: 'preview', operation: modifierOperation, value: modifierValue, fromTime: timestamps[modifierFromIdx], toTime: timestamps[modifierToIdx] }
         : undefined
     const modifierPreview = candidateModifier
-        ? tsMsgs.modifierPreview.replace('{operation}', formatModifierSymbol(modifierOperation, modifierValue)).replace('{count}', String(modifierToIdx - modifierFromIdx + 1)).replace('{line}', activeLine?.tag.id ?? '')
+        ? tsMsgs.modifierPreview.replace('{operation}', formatModifierSymbol(modifierOperation, modifierValue)).replace('{count}', String(modifierToIdx - modifierFromIdx + 1)).replace('{line}', () => activeLineLabel)
         : undefined
     const modifierPreviewSample = candidateModifier ? sampleText([...appliedModifiers, candidateModifier], appliedModifiers.length) : undefined
 
@@ -803,14 +806,14 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
             title={pendingReset === 'all' ? tsMsgs.confirmResetAllTitle : tsMsgs.confirmResetLineTitle}
             body={pendingReset === 'all'
                 ? tsMsgs.confirmResetAllBody.replace('{count}', String(modifiedTotal))
-                : tsMsgs.confirmResetLineBody.replace('{count}', String(modifiedActive)).replace('{line}', activeLine?.tag.id ?? '')}
+                : tsMsgs.confirmResetLineBody.replace('{count}', String(modifiedActive)).replace('{line}', () => activeLineLabel)}
             confirmText={tsMsgs.confirm}
             dismissText={tsMsgs.cancel}
             icon='exclamation-triangle'
             onConfirm={confirmPendingReset}
             onDismiss={() => setPendingReset(null)}
         />
-        <Modal isOpen={modifierOpen} closeOnEscape closeOnBackdropClick title={tsMsgs.modifierTitle.replace('{line}', activeLine?.tag.id ?? '')} onDismiss={() => setModifierOpen(false)}>
+        <Modal isOpen={modifierOpen} closeOnEscape closeOnBackdropClick title={tsMsgs.modifierTitle.replace('{line}', () => activeLineLabel)} onDismiss={() => setModifierOpen(false)}>
             {appliedModifiersList()}
             <Field label={tsMsgs.modifierOperation}>
                 <Select options={modifierOperationOptions} value={modifierOperation} onChange={(v) => { if (v.value !== undefined) setModifierOperation(v.value) }} />
