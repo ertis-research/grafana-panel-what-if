@@ -80,6 +80,11 @@ All code generated for this Grafana panel plugin must strictly adhere to the fol
 * Keep the existing split: UI in `components/`, domain logic in `utils/datasources/`, types in `utils/types.tsx`, defaults in `utils/default.tsx`.
 * **Reuse Grafana libraries:** before writing a custom component, chart or utility, check whether `@grafana/ui` / `@grafana/data` / `@grafana/runtime` already provide it (see 2.7).
 
+### Changelog
+* **Record every user-visible change in `CHANGELOG.md`** (features, fixes, breaking changes), as one short line in English. Summarize; details belong in the README.
+* Write it in the **section of the next version**, the first one in the file. If that version is already published, add a new section on top: `## X.Y.Z (Unreleased)`, with the version that follows the latest release (patch for fixes, minor for features). Never edit the sections of published versions.
+* **Do not change `version` in `package.json` unless the user asks**: raising it on `master` publishes a release (`.github/workflows/release.yml`). When raising it, replace `(Unreleased)` with the date (`YYYY-MM-DD`).
+
 ### Commits
 * **Claude never commits** (nor pushes). The user makes every commit; Claude (and its agents) may only propose the commit message when asked.
 * Commit messages must follow **Conventional Commits** and be written **in English** (e.g. `feat: add per-connection scaler configuration`, `fix: resolve CSV export rendering object for model results`, `refactor: ...`, `docs: ...`).

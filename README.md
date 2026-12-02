@@ -43,6 +43,7 @@ Also we have made every effort to design the panel to be abstract and intuitive,
 - [Build from source](#build-from-source)
   - [Development mode](#development-mode)
   - [Production mode](#production-mode)
+  - [Releasing a new version](#releasing-a-new-version)
 
 ## Requirements
 
@@ -54,7 +55,7 @@ To install the plugin, first place the compiled code in the [Grafana plugins dir
 
 ### Local
 
-You must first download the zip file of the [latest release](https://github.com/ertis-research/grafana-panel-what-if/releases/tag/latest). If you prefer or need to make modifications, you can also built it yourself by following the instructions in the [related section](#build-from-source). Then access the Grafana folder on your PC. In this folder you have to find the [Grafana configuration file](https://grafana.com/docs/grafana/v9.5/setup-grafana/configure-grafana). Follow the [Grafana documentation](https://grafana.com/docs/grafana/v9.5/setup-grafana/configure-grafana/#configuration-file-location) to know its location, the name of the file and how to modify it. When you have it, modify the appropriate file by uncommenting and adding the following:
+You must first download the zip file of the [latest release](https://github.com/ertis-research/grafana-panel-what-if/releases/latest). If you prefer or need to make modifications, you can also built it yourself by following the instructions in the [related section](#build-from-source). Then access the Grafana folder on your PC. In this folder you have to find the [Grafana configuration file](https://grafana.com/docs/grafana/v9.5/setup-grafana/configure-grafana). Follow the [Grafana documentation](https://grafana.com/docs/grafana/v9.5/setup-grafana/configure-grafana/#configuration-file-location) to know its location, the name of the file and how to modify it. When you have it, modify the appropriate file by uncommenting and adding the following:
 
 ```ini
 [plugins]
@@ -93,7 +94,7 @@ extraInitContainers:
       set -euo pipefail
       mkdir -p /grafana-storage/plugins
       cd /grafana-storage/plugins
-      wget --no-check-certificate -O ertis-whatif-panel.zip https://github.com/ertis-research/grafana-panel-what-if/releases/download/latest/ertis-whatif-panel.zip
+      wget --no-check-certificate -O ertis-whatif-panel.zip https://github.com/ertis-research/grafana-panel-what-if/releases/latest/download/ertis-whatif-panel.zip
       unzip -o ertis-whatif-panel.zip
       rm ertis-whatif-panel.zip
   volumeMounts:
@@ -825,3 +826,12 @@ As output, a folder called *dist* will be generated in the root of the project, 
 
 Once these steps are completed, the plugin will be available for selection when adding a new panel to a dashboard.
 
+#### Releasing a new version
+
+Releases are published by a [GitHub workflow](.github/workflows/release.yml) when the version in _package.json_ is raised:
+
+1. In _CHANGELOG.md_, check the section of the new version and replace `(Unreleased)` with the date. This section becomes the release text; without it, the list of commits is used.
+2. Change `version` in _package.json_ by hand, in `X.Y.Z` format. Avoid running `yarn version` on its own, since it creates its own commit and tag.
+3. Push both changes to `master`.
+
+If the checks and the build pass, the tag and the release are created and marked as latest. The text can be edited later on GitHub. If it fails for a temporary reason, run the workflow again from the _Actions_ tab.

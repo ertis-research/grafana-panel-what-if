@@ -1,0 +1,131 @@
+name: Release
+
+on:
+  push:
+    branches: [master]
+    paths: [package.json]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Serialize releases so two quick version bumps cannot race on tags.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # Releases are only cut from master, also when triggered manually.
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Full history and tags are needed to find the previous release and build the notes.
+          fetch-depth: 0
+
+      - name: Check version
+        id: version
+        run: |
+          version=$(jq -r .version package.json)
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::package.json version '$version' is not a strict X.Y.Z version"
+            exit 1
+          fi
+          # grep exits 1 when there are no tags; that must not abort the step under pipefail.
+          previous=$(git tag --list | { grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -1)
+          release=true
+          if [ -n "$previous" ]; then
+            highest=$(printf '%s\n%s\n' "$version" "$previous" | sort -V | tail -1)
+            # Only a strictly higher version publishes; equal or lower is a no-op.
+            if [ "$version" = "$previous" ] || [ "$highest" != "$version" ]; then
+              echo "::notice::Version $version is not greater than the latest release $previous, skipping"
+              release=false
+            fi
+          fi
+          {
+            echo "version=$version"
+            echo "previous=$previous"
+            echo "release=$release"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v7
+        if: steps.version.outputs.release == 'true'
+        with:
+          node-version: 18.13.0
+          cache: yarn
+
+      - name: Install dependencies
+        if: steps.version.outputs.release == 'true'
+        run: yarn install --frozen-lockfile
+
+      - name: Typecheck
+        if: steps.version.outputs.release == 'true'
+        run: yarn typecheck
+
+      - name: Lint
+        if: steps.version.outputs.release == 'true'
+        run: yarn lint
+
+      - name: Test
+        if: steps.version.outputs.release == 'true'
+        run: yarn test:ci
+
+      - name: Build
+        if: steps.version.outputs.release == 'true'
+        run: yarn build
+
+      - name: Package
+        if: steps.version.outputs.release == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # Guard against releasing a build whose plugin.json was not bumped.
+          built=$(jq -r .info.version dist/plugin.json)
+          if [ "$built" != "$VERSION" ]; then
+            echo "::error::dist/plugin.json version '$built' differs from package.json version '$VERSION'"
+            exit 1
+          fi
+          # Grafana expects the zip to contain a folder named after the plugin id.
+          mv dist ertis-whatif-panel
+          zip -r ertis-whatif-panel.zip ertis-whatif-panel
+
+      - name: Build release notes
+        if: steps.version.outputs.release == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PREVIOUS: ${{ steps.version.outputs.previous }}
+          SERVER: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+        run: |
+          notes="$RUNNER_TEMP/notes.md"
+          body=""
+          if [ -f CHANGELOG.md ]; then
+            # Literal field comparison so "## 1.7.1 (Unreleased)" matches without regex escaping issues;
+            # CRs are stripped for CRLF files. Only "## " headings end a section, "###" ones are kept.
+            body=$(tr -d '\r' < CHANGELOG.md | awk -v v="$VERSION" '
+              $1 == "##" { found = ($2 == v); next }
+              found { print }')
+          fi
+          if [ -z "$(printf '%s' "$body" | tr -d '[:space:]')" ]; then
+            # No changelog entry: fall back to commit subjects so the release is never empty.
+            if [ -n "$PREVIOUS" ]; then range="$PREVIOUS..HEAD"; else range="HEAD"; fi
+            body=$(printf '## Changes\n\n'; git log --no-merges --pretty='- %s (%h)' "$range")
+          fi
+          printf '%s\n' "$body" > "$notes"
+          if [ -n "$PREVIOUS" ]; then
+            printf '\n**Full Changelog**: %s/%s/compare/%s...%s\n' "$SERVER" "$REPO" "$PREVIOUS" "$VERSION" >> "$notes"
+          fi
+
+      - name: Publish release
+        if: steps.version.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "$VERSION" ertis-whatif-panel.zip \
+            --target "$GITHUB_SHA" \
+            --title "$VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            --latest
