@@ -2,8 +2,8 @@ import { dateTime, dateTimeFormat } from "@grafana/data";
 import log from "utils/logger";
 import { idDefault, idNew, variableOutput, variableOutputTime, varEachInput, varEachInputEnd, varEachTag, varEachTagEnd, varInput, varTag, varTime, varTimestamps } from "../constants";
 import { PreprocessCodeDefault } from "../default";
-import { Calc, IData, IDataCollection, IDataPred, ISeriesModifier, SeriesModifierOperation, SeriesPointState, IFormat, IModel, IModelConnection, IResult, IResultByConnection, ITimeSeriesPrediction } from "../types";
-import { checkAbort, deepCopy, getConnections } from "../utils";
+import { Calc, IData, IDataCollection, IDataPred, ISeriesModifier, SeriesModifierOperation, SeriesPointState, IFormat, IModel, IModelConnection, IResult, IResultByConnection, ITag, ITimeSeriesPrediction } from "../types";
+import { checkAbort, constrainTagValue, deepCopy, getBinaryOptions, getConnections } from "../utils";
 import { applyPreprocess, applyScaler, buildConnectionRequest } from "./predictions";
 
 /**
@@ -28,8 +28,32 @@ const DEFAULT_OUTPUT_TEMPLATE = `[${variableOutput}, ${variableOutputTime}]`
 /** Significant digits kept in modified values to hide floating point noise (0.1 * 3 = 0.30000000000000004). */
 const MODIFIER_PRECISION_DIGITS = 12
 
-/** Applies one modifier operation to a single value, rounding away floating point noise. */
-const operateModifier = (operation: SeriesModifierOperation, value: number, base: number): number => {
+/**
+ * Codes of the validation errors specific to tag value constraints, so the UI can show a localized message
+ * instead of the English `message`.
+ * - `binaryOnlyAllowed`: a binary tag only accepts `'set'` to one of its two values, or `'invert'`.
+ * - `valueOutOfRange`: `'set'` to a value outside the [min, max] of the tag.
+ * - `invertRequiresBinary`: `'invert'` on a tag that is not binary.
+ */
+export type SeriesModifierErrorCode = 'binaryOnlyAllowed' | 'valueOutOfRange' | 'invertRequiresBinary'
+
+/** Validation error of a modifier that carries a `code` (see `SeriesModifierErrorCode`). */
+export class SeriesModifierError extends Error {
+    readonly code: SeriesModifierErrorCode
+
+    constructor(code: SeriesModifierErrorCode, message: string) {
+        super(message)
+        this.name = 'SeriesModifierError'
+        this.code = code
+    }
+}
+
+/**
+ * Applies one modifier operation to a single value, rounding away floating point noise.
+ * `'invert'` needs the binary `tag`: the base snaps to the nearest option and the other one is returned.
+ * @throws Error when `'invert'` is used with a tag that is not binary.
+ */
+const operateModifier = (operation: SeriesModifierOperation, value: number, base: number, tag?: ITag): number => {
     let result: number
     switch (operation) {
         case Calc.sum: result = base + value; break
@@ -38,6 +62,12 @@ const operateModifier = (operation: SeriesModifierOperation, value: number, base
         case Calc.div: result = base / value; break
         case 'percent': result = base * (1 + value / 100); break
         case 'set': result = value; break
+        case 'invert': {
+            const options = getBinaryOptions(tag)
+            if (!options) throw new SeriesModifierError('invertRequiresBinary', 'Invert is only allowed in binary tags')
+            result = constrainTagValue(tag, base) === options[0].value ? options[1].value : options[0].value
+            break
+        }
     }
     return Number.isFinite(result) ? Number(result.toPrecision(MODIFIER_PRECISION_DIGITS)) : result
 }
@@ -46,11 +76,31 @@ const isInModifierRange = (modifier: ISeriesModifier, timestamp: number): boolea
 
 /**
  * Validates a modifier before adding it to a line.
- * @throws Error when the value is not finite, the division is by zero or the range is invalid.
+ * With a constrained `tag`: binary tags only accept `'set'` to one of their values or `'invert'`; numeric tags
+ * reject `'invert'` and a `'set'` outside [min, max].
+ * @throws Error when the value is not finite, the division is by zero or the range is invalid;
+ * `SeriesModifierError` (with `code`) when the tag constraints are not respected.
  */
-export const validateSeriesModifier = (modifier: ISeriesModifier): void => {
-    if (!Number.isFinite(modifier.value)) {
-        throw new Error('The modifier value must be a finite number')
+export const validateSeriesModifier = (modifier: ISeriesModifier, tag?: ITag): void => {
+    const binaryOptions = getBinaryOptions(tag)
+    if (modifier.operation === 'invert') {
+        if (!binaryOptions) throw new SeriesModifierError('invertRequiresBinary', 'Invert is only allowed in binary tags')
+    } else {
+        if (!Number.isFinite(modifier.value)) {
+            throw new Error('The modifier value must be a finite number')
+        }
+        if (binaryOptions && (modifier.operation !== 'set' || !binaryOptions.some((o) => o.value === modifier.value))) {
+            throw new SeriesModifierError('binaryOnlyAllowed', 'Binary tags only allow setting one of their two values or inverting')
+        }
+        if (modifier.operation === 'set' && tag && !binaryOptions) {
+            const { min, max } = tag
+            const outOfRange = (Number.isFinite(min) && modifier.value < (min as number)) || (Number.isFinite(max) && modifier.value > (max as number))
+            // Contradictory limits (min > max) are ignored, like in constrainTagValue
+            const contradictory = Number.isFinite(min) && Number.isFinite(max) && (min as number) > (max as number)
+            if (outOfRange && !contradictory) {
+                throw new SeriesModifierError('valueOutOfRange', `The value ${modifier.value} is outside the limits of the tag`)
+            }
+        }
     }
     if (modifier.operation === Calc.div && modifier.value === 0) {
         throw new Error('Division by zero is not allowed')
@@ -61,45 +111,68 @@ export const validateSeriesModifier = (modifier: ISeriesModifier): void => {
 }
 
 /**
- * Original series with the first `count` modifiers applied in order (each one only on the points whose
- * timestamp is inside its range). Manual overrides are not considered here.
+ * Applies the first `count` modifiers in order (each one only on the points whose timestamp is inside its range).
+ * After each modifier the touched points are forced into the tag constraints (clamp / snap / nearest binary
+ * value); untouched points stay as imported, even when they violate the constraints. Manual overrides are not considered here.
  * @param strict when true a non finite intermediate result throws; otherwise the point keeps its previous value
  * (rendering must never fail because of a modifier that was valid when it was added).
+ * @returns the series and how many point changes were caused by the constraints in the LAST applied modifier.
  */
-const applyModifierChain = (raw: number[], timestamps: number[], modifiers: ISeriesModifier[], count: number, strict: boolean): number[] => {
+const runModifierChain = (raw: number[], timestamps: number[], modifiers: ISeriesModifier[], count: number, strict: boolean, tag?: ITag): { values: number[], lastClampedCount: number } => {
     const series = [...raw]
+    let lastClampedCount = 0
     modifiers.slice(0, count).forEach((modifier) => {
+        lastClampedCount = 0
         series.forEach((current, idx) => {
             if (!isInModifierRange(modifier, timestamps[idx])) return
-            const result = operateModifier(modifier.operation, modifier.value, current)
+            let result: number
+            try {
+                result = operateModifier(modifier.operation, modifier.value, current, tag)
+            } catch (err) {
+                if (strict) throw err
+                return
+            }
             if (!Number.isFinite(result)) {
                 if (strict) throw new Error(`The modifier gives a non finite value at point ${idx}`)
                 return
             }
-            series[idx] = result
+            const constrained = constrainTagValue(tag, result)
+            if (constrained !== result) lastClampedCount++
+            series[idx] = constrained
         })
     })
-    return series
+    return { values: series, lastClampedCount }
 }
 
+const applyModifierChain = (raw: number[], timestamps: number[], modifiers: ISeriesModifier[], count: number, strict: boolean, tag?: ITag): number[] =>
+    runModifierChain(raw, timestamps, modifiers, count, strict, tag).values
+
+/**
+ * Number of points that the LAST modifier of `modifiers` changes only because of the tag constraints (clamped to
+ * min/max or snapped to the step / binary value). Call it with the existing chain plus the new modifier to
+ * preview "this modifier would clamp N points".
+ */
+export const countClampedPoints = (raw: number[], timestamps: number[], modifiers: ISeriesModifier[], tag?: ITag): number =>
+    runModifierChain(raw, timestamps, modifiers, modifiers.length, false, tag).lastClampedCount
+
 /** Original series of a line with all its modifiers applied (no manual overrides). */
-export const getModifiedSeries = (data: IData, timestamps: number[]): number[] =>
-    applyModifierChain(data.raw_values ?? [], timestamps, data.modifiers ?? [], (data.modifiers ?? []).length, false)
+export const getModifiedSeries = (data: IData, timestamps: number[], tag?: ITag): number[] =>
+    applyModifierChain(data.raw_values ?? [], timestamps, data.modifiers ?? [], (data.modifiers ?? []).length, false, tag)
 
 /**
  * Effective series of a line: per point the manual override (`new_values`) when present, otherwise the
  * original value with all the modifiers applied. `overrides` replaces `data.new_values` (e.g. a drag in progress).
  */
-export const getEffectiveSeries = (data: IData, timestamps: number[], overrides: Array<number | null | undefined> = data.new_values ?? []): number[] =>
-    getModifiedSeries(data, timestamps).map((value, idx) => overrides[idx] ?? value)
+export const getEffectiveSeries = (data: IData, timestamps: number[], overrides: Array<number | null | undefined> = data.new_values ?? [], tag?: ITag): number[] =>
+    getModifiedSeries(data, timestamps, tag).map((value, idx) => overrides[idx] ?? value)
 
 /**
  * Why each point differs from the original series: `manual` (override, unless it just restates the original
  * value that no modifier changes), `modifier` (changed only by modifiers) or `original`.
  */
-export const getPointStates = (data: IData, timestamps: number[], overrides: Array<number | null | undefined> = data.new_values ?? []): SeriesPointState[] => {
+export const getPointStates = (data: IData, timestamps: number[], overrides: Array<number | null | undefined> = data.new_values ?? [], tag?: ITag): SeriesPointState[] => {
     const raw = data.raw_values ?? []
-    const modified = getModifiedSeries(data, timestamps)
+    const modified = getModifiedSeries(data, timestamps, tag)
     return raw.map((original, idx) => {
         const override = overrides[idx] ?? null
         if (override !== null) return (override !== original || modified[idx] !== original) ? 'manual' : 'original'
@@ -108,8 +181,8 @@ export const getPointStates = (data: IData, timestamps: number[], overrides: Arr
 }
 
 /** Number of points of a line that differ from the original series. */
-export const countModifiedPoints = (data: IData | undefined, timestamps: number[] | undefined): number =>
-    data && timestamps ? getPointStates(data, timestamps).filter((state) => state !== 'original').length : 0
+export const countModifiedPoints = (data: IData | undefined, timestamps: number[] | undefined, tag?: ITag): number =>
+    data && timestamps ? getPointStates(data, timestamps, data.new_values ?? [], tag).filter((state) => state !== 'original').length : 0
 
 /** True when the line has any manual override or modifier (what "Reset line" clears). */
 export const hasLineModifications = (data?: IData): boolean =>
@@ -130,16 +203,22 @@ export interface IModifierSample {
  * Sample for the modifier at `index` of `modifiers`, over the first point of its range.
  * Returns undefined when no point of the line is inside the range.
  */
-export const getModifierSample = (data: IData, timestamps: number[], modifiers: ISeriesModifier[], index: number): IModifierSample | undefined => {
+export const getModifierSample = (data: IData, timestamps: number[], modifiers: ISeriesModifier[], index: number, tag?: ITag): IModifierSample | undefined => {
     const modifier = modifiers[index]
     const raw = data.raw_values ?? []
     const idx = modifier ? timestamps.findIndex((t) => isInModifierRange(modifier, t)) : -1
     if (idx < 0 || idx >= raw.length) return undefined
-    const before = applyModifierChain(raw, timestamps, modifiers, index, false)[idx]
+    const before = applyModifierChain(raw, timestamps, modifiers, index, false, tag)[idx]
+    let after = before
+    try {
+        after = constrainTagValue(tag, operateModifier(modifier.operation, modifier.value, before, tag))
+    } catch (err) {
+        log.warn('[getModifierSample] Modifier cannot be applied to the tag:', err instanceof Error ? err.message : err)
+    }
     return {
         timestamp: timestamps[idx],
         before,
-        after: operateModifier(modifier.operation, modifier.value, before),
+        after,
         hiddenByOverride: (data.new_values?.[idx] ?? null) !== null
     }
 }
@@ -147,12 +226,12 @@ export const getModifierSample = (data: IData, timestamps: number[], modifiers: 
 /**
  * Returns the modifiers of a line with `modifier` appended, after checking it is valid and gives finite values.
  * The inputs are never mutated.
- * @throws Error when the modifier is invalid or produces a non finite value.
+ * @throws Error when the modifier is invalid (including the tag constraints) or produces a non finite value.
  */
-export const appendSeriesModifier = (data: IData, timestamps: number[], modifier: ISeriesModifier): ISeriesModifier[] => {
-    validateSeriesModifier(modifier)
+export const appendSeriesModifier = (data: IData, timestamps: number[], modifier: ISeriesModifier, tag?: ITag): ISeriesModifier[] => {
+    validateSeriesModifier(modifier, tag)
     const next = [...(data.modifiers ?? []), modifier]
-    applyModifierChain(data.raw_values ?? [], timestamps, next, next.length, true)
+    applyModifierChain(data.raw_values ?? [], timestamps, next, next.length, true, tag)
     return next
 }
 
@@ -420,9 +499,10 @@ export const alignPredictionTimestamps = (prediction: ITimeSeriesPrediction, inp
 /**
  * Builds the scenarios to send: `idDefault` (original series) and, only when at least one point was
  * modified, `idNew` (effective series: `new_values` overrides over the original series with the modifiers applied).
+ * The tag constraints (`tags`, matched by id) are applied to the points touched by modifiers.
  * @throws Error when timestamps are missing or any series has a different length.
  */
-export const prepareTimeSeriesScenarios = (col: IDataCollection): IResult[] => {
+export const prepareTimeSeriesScenarios = (col: IDataCollection, tags: ITag[] = []): IResult[] => {
     const timestamps = col.timestamps
     if (!timestamps || timestamps.length === 0) {
         throw new Error("The collection has no timestamps")
@@ -441,7 +521,7 @@ export const prepareTimeSeriesScenarios = (col: IDataCollection): IResult[] => {
             throw new Error(`Tag '${tagData.id}' has ${tagData.new_values.length} modified values but there are ${timestamps.length} timestamps`)
         }
         defaultData[tagData.id] = [...raw]
-        const effective = getEffectiveSeries(tagData, timestamps)
+        const effective = getEffectiveSeries(tagData, timestamps, undefined, tags.find((t) => t.id === tagData.id))
         if (effective.some((value, idx) => value !== raw[idx])) hasModifications = true
         newData[tagData.id] = effective
     })
@@ -531,7 +611,7 @@ export const predictTimeSeriesCollection = async (model: IModel, col: IDataColle
         throw new Error("At least one connection is required")
     }
 
-    const scenarios = prepareTimeSeriesScenarios(col)
+    const scenarios = prepareTimeSeriesScenarios(col, model.tags)
     const prepared = await prepareTimeSeriesForConnections(model, connections, scenarios, signal)
     const tagOrder = model.tags.map((tag) => tag.id)
 

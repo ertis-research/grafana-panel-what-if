@@ -39,7 +39,7 @@ export const ExportData: React.FC<Props> = ({ model, collections, currentCollect
 
             const isMultiModel = model && model.connections ? model.connections.length > 1 : false
             const csvBlob = isTimeSeriesModel(model)
-                ? timeSeriesDataToCSV(currentCollection, isMultiModel)
+                ? timeSeriesDataToCSV(currentCollection, isMultiModel, model?.tags)
                 : dataToCSV(currentCollection, isMultiModel);
             saveAs(csvBlob, fileName);
 

@@ -1,7 +1,7 @@
 import { dateTime } from '@grafana/data';
 import { ModelDefault } from 'utils/default';
-import { getLastImportableDate, getTagDescription, getTagLabel, migrateTag, migrateTags } from 'utils/utils';
-import { IModel, ITag } from 'utils/types';
+import { constrainTagValue, findConstraintViolations, getBinaryOptions, getLastImportableDate, getTagDescription, getTagLabel, getTagValueLabel, hasNumericConstraints, isBinaryTag, migrateTag, migrateTags, sanitizeTagConstraints } from 'utils/utils';
+import { IModel, ITag, TagValueType } from 'utils/types';
 
 const buildModel = (overrides: Partial<IModel> = {}): IModel => ({ ...ModelDefault, ...overrides });
 const now = () => dateTime('2026-12-02T10:30:00');
@@ -99,4 +99,64 @@ describe('getTagLabel', () => {
         expect(getTagLabel({ id: 'T1' })).toBe('T1');
         expect(getTagLabel({ id: 'T1', name: '  ', description: 'Inlet' })).toBe('T1');
     });
+});
+
+describe('tag value constraints', () => {
+  const binary: ITag = { id: 'x', name: '', valueType: TagValueType.Binary, binaryOptions: [{ value: 0, label: 'Off' }, { value: 1 }] };
+
+  it('detects binary tags only with two finite distinct values', () => {
+    expect(isBinaryTag(binary)).toBe(true);
+    expect(getBinaryOptions(binary)).toHaveLength(2);
+    expect(isBinaryTag({ ...binary, binaryOptions: [{ value: 1 }, { value: 1 }] })).toBe(false);
+    expect(isBinaryTag({ id: 'x', binaryOptions: binary.binaryOptions })).toBe(false);
+    expect(isBinaryTag(undefined)).toBe(false);
+  });
+
+  it('labels binary values', () => {
+    expect(getTagValueLabel(binary, 0)).toBe('Off');
+    expect(getTagValueLabel(binary, 1)).toBe('1');
+    expect(getTagValueLabel(binary, 7)).toBe('7');
+    expect(getTagValueLabel(undefined, 3)).toBe('3');
+  });
+
+  it('constrains numeric values: clamp, step from min or 0, no noise', () => {
+    expect(constrainTagValue({ id: 'x', min: 0, max: 10 }, 12)).toBe(10);
+    expect(constrainTagValue({ id: 'x', min: 1, valueStep: 2 }, 4.2)).toBe(5);
+    expect(constrainTagValue({ id: 'x', valueStep: 0.1 }, 0.30000000000000004)).toBe(0.3);
+    expect(constrainTagValue({ id: 'x', min: 0, max: 10, valueStep: 3 }, 100)).toBe(9);
+    expect(constrainTagValue({ id: 'x', min: 5, max: 1 }, 100)).toBe(100);
+    expect(constrainTagValue({ id: 'x' }, 123.456)).toBe(123.456);
+    expect(constrainTagValue({ id: 'x', min: 0 }, NaN)).toBeNaN();
+    expect(hasNumericConstraints({ id: 'x' })).toBe(false);
+    expect(hasNumericConstraints({ id: 'x', max: 3 })).toBe(true);
+  });
+
+  it('constrains binary values to the nearest option (tie: first)', () => {
+    expect(constrainTagValue(binary, 0.4)).toBe(0);
+    expect(constrainTagValue(binary, 0.5)).toBe(0);
+    expect(constrainTagValue(binary, 0.6)).toBe(1);
+    expect(constrainTagValue(binary, -9)).toBe(0);
+  });
+
+  it('counts violations ignoring null and non finite values', () => {
+    expect(findConstraintViolations({ id: 'x', min: 0, max: 1 }, [0, 0.5, 2, -1, null, undefined, NaN])).toBe(2);
+    expect(findConstraintViolations(binary, [0, 1, 0.5, 3])).toBe(2);
+    expect(findConstraintViolations({ id: 'x' }, [1e9])).toBe(0);
+  });
+
+  it('sanitizes invalid constraints without mutating the tag', () => {
+    const dirty: ITag = { id: 'x', name: 'n', min: 5, max: 5, valueStep: -1, binaryOptions: [{ value: 0 }, { value: 1 }] };
+    const clean = sanitizeTagConstraints(dirty);
+    expect(clean).toEqual({ id: 'x', name: 'n' });
+    expect(dirty.valueStep).toBe(-1);
+    expect(sanitizeTagConstraints({ id: 'x', valueType: TagValueType.Binary, min: 1, binaryOptions: [{ value: 0 }, { value: 1, label: 5 as unknown as string }] }))
+      .toEqual({ id: 'x', valueType: TagValueType.Binary, binaryOptions: [{ value: 0 }, { value: 1 }] });
+    expect(sanitizeTagConstraints({ id: 'x', valueType: TagValueType.Binary, binaryOptions: [{ value: 1 }, { value: 1 }] }))
+      .toEqual({ id: 'x', valueType: TagValueType.Binary });
+    expect(sanitizeTagConstraints({ id: 'x', min: 0, max: 5, valueStep: 1 })).toEqual({ id: 'x', min: 0, max: 5, valueStep: 1 });
+  });
+
+  it('migrateTag sanitizes and keeps the legacy name migration', () => {
+    expect(migrateTag({ id: 'x', description: 'Legacy', valueStep: 0 })).toEqual({ id: 'x', name: 'Legacy' });
+  });
 });

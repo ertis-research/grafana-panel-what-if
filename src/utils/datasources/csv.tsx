@@ -289,11 +289,11 @@ const toNumberOrUndefined = (cell: string | undefined): number | undefined => {
  * (`TIME,<connection>_DEFAULT,<connection>_NEW`). Model outputs carry their own timestamps, so the
  * results block uses the sorted union of the timestamps of all returned series.
  */
-export const timeSeriesDataToCSV = (collection: IDataCollection, isMultiModel: boolean) => {
+export const timeSeriesDataToCSV = (collection: IDataCollection, isMultiModel: boolean, tags: ITag[] = []) => {
     const timestamps = collection.timestamps ?? []
     const toIso = (ts: number) => dateTime(ts).toISOString()
     // Effective series (overrides + modifiers) and which points differ from the original; modifiers are exported through their result
-    const effective = new Map(collection.data.map((d) => [d.id, { values: getEffectiveSeries(d, timestamps), states: getPointStates(d, timestamps) }]))
+    const effective = new Map(collection.data.map((d) => [d.id, { values: getEffectiveSeries(d, timestamps, undefined, tags.find((t) => t.id === d.id)), states: getPointStates(d, timestamps, undefined, tags.find((t) => t.id === d.id)) }]))
     const hasNewValues = collection.data.some((d) => effective.get(d.id)?.states.some((state) => state !== 'original'))
 
     const inputRows = timestamps.map((ts, idx) => {

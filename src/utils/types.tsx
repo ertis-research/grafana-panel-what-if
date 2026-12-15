@@ -25,9 +25,11 @@ export enum Calc {
 
 /**
  * Operation a time series modifier applies to a range of points of a line: the four arithmetic
- * operations (`Calc`), a percentage change (`value` is the +/- percentage) or setting a fixed value.
+ * operations (`Calc`), a percentage change (`value` is the +/- percentage), setting a fixed value
+ * (also used to "set to A/B" in binary tags) or `'invert'`.
+ * `'invert'` ignores `value` and swaps the two values of a binary tag (only valid for binary tags).
  */
-export type SeriesModifierOperation = Calc | 'percent' | 'set'
+export type SeriesModifierOperation = Calc | 'percent' | 'set' | 'invert'
 
 export enum ExtraCalcFormat {
   raw = "Raw",
@@ -96,6 +98,20 @@ export interface IContext {
   options: Options
 }
 
+/** Kind of values an input tag takes. */
+export enum TagValueType {
+  Numeric = 'numeric',
+  Binary = 'binary'
+}
+
+/** One of the two values of a binary tag. */
+export interface IBinaryOption {
+  /** Numeric value sent to the model. */
+  value: number
+  /** Optional text shown to the user instead of the number (e.g. 'On'). */
+  label?: string
+}
+
 /**
  * A model input tag.
  *
@@ -114,6 +130,25 @@ export interface ITag {
   priority?: string
   readOnly?: boolean
   visible?: boolean
+  /**
+   * Kind of values the tag takes. Absent = `Numeric` without limits (original behaviour).
+   * Currently applied only to time series models.
+   */
+  valueType?: TagValueType
+  /** Numeric only: minimum allowed value. Absent = no lower limit. Currently applied only to time series models. */
+  min?: number
+  /** Numeric only: maximum allowed value. Absent = no upper limit. Currently applied only to time series models. */
+  max?: number
+  /**
+   * Numeric only: allowed increment. Values are snapped to `min + k * valueStep` (anchored at 0 when `min` is
+   * not set). Absent = any value. Currently applied only to time series models.
+   */
+  valueStep?: number
+  /**
+   * Binary only: the two (distinct) values the tag can take, e.g. `[{value: 0, label: 'Off'}, {value: 1, label: 'On'}]`.
+   * Currently applied only to time series models.
+   */
+  binaryOptions?: [IBinaryOption, IBinaryOption]
 }
 
 export interface IDataCollection {

@@ -105,7 +105,7 @@ export const TimeSeriesResultPlot: React.FC<Props> = ({ model, collection, activ
                 if (tag.visible === false) return []
                 const tagData = collection.data.find((d) => d.id === tag.id)
                 if (!tagData || tagData.raw_values?.length !== inputTimestamps.length) return []
-                return [{ tagId: tag.id, color: theme.visualization.getColorByName(palette[order % palette.length]), values: getEffectiveSeries(tagData, inputTimestamps) }]
+                return [{ tagId: tag.id, color: theme.visualization.getColorByName(palette[order % palette.length]), values: getEffectiveSeries(tagData, inputTimestamps, undefined, tag) }]
             })
             : []
         const contextCandidates = contextSources.map((c) => ({ tagId: c.tagId, color: c.color }))

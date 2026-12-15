@@ -140,6 +140,16 @@ export interface IPanel {
         alignedByIndex: string
         validateNoTimestamps: string
         validateLengthMismatch: string
+        modifierSetTo: string
+        modifierInvert: string
+        /** Tooltip of the binary value button of the points list; {value} is the value it switches to */
+        toggleBinaryValue: string
+        clampedPreview: string
+        clampedPreviewRange: string
+        importedViolations: string
+        errorBinaryOnlyAllowed: string
+        errorValueOutOfRange: string
+        errorInvertRequiresBinary: string
     }
 }
 
@@ -215,6 +225,21 @@ export interface IEditors {
     hidden: string
     tagName: string
     tagDescription: string
+    valueType: string
+    valueTypeNumeric: string
+    valueTypeBinary: string
+    tagMin: string
+    tagMax: string
+    tagValueStep: string
+    binaryValueA: string
+    binaryValueB: string
+    binaryLabelA: string
+    binaryLabelB: string
+    constraintsTimeSeriesOnly: string
+    minGreaterOrEqualMax: string
+    valueStepMustBePositive: string
+    binaryValuesMustDiffer: string
+    mustBeNumber: string
 }
 
 export interface ILocalization {

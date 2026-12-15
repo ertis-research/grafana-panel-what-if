@@ -128,8 +128,8 @@ export const messages_es: ILocalization = {
             zoomOut: "Alejar",
             panLeft: "Mover a la izquierda",
             panRight: "Mover a la derecha",
-            legendOriginal: "{line} original",
-            legendModified: "{line} modificada",
+            legendOriginal: "Original",
+            legendModified: "Modificada",
             legendManualChange: "Cambio manual",
             legendModifierChange: "Cambio por modificador",
             inputLinesLabel: "Entrada:",
@@ -140,7 +140,16 @@ export const messages_es: ILocalization = {
             noSeries: "El modelo no devolvió una serie para esta conexión.",
             alignedByIndex: "El modelo no devolvió timestamps y la predicción es más larga que la entrada: el eje X muestra el índice del punto.",
             validateNoTimestamps: "La colección no tiene timestamps. Importa los datos de nuevo.",
-            validateLengthMismatch: "Las series de estas etiquetas no tienen tantos puntos como timestamps: "
+            validateLengthMismatch: "Las series de estas etiquetas no tienen tantos puntos como timestamps: ",
+            modifierSetTo: "Fijar a {value}",
+            modifierInvert: "Invertir (⇄)",
+            toggleBinaryValue: "Cambiar a {value}",
+            clampedPreview: "{count} puntos se ajustarán a los límites de la etiqueta",
+            clampedPreviewRange: "{count} puntos se ajustarán a los límites de la etiqueta {range}",
+            importedViolations: "{count} valores importados no cumplen la configuración de la etiqueta y se mantienen sin cambios",
+            errorBinaryOnlyAllowed: "Las etiquetas binarias solo permiten fijar uno de sus dos valores o invertir",
+            errorValueOutOfRange: "El valor está fuera de los límites de la etiqueta",
+            errorInvertRequiresBinary: "Invertir solo se permite en etiquetas binarias"
         }
     },
     _editors: {
@@ -212,6 +221,21 @@ export const messages_es: ILocalization = {
         moveDown: "Bajar",
         hidden: "Oculto",
         tagName: "Nombre",
-        tagDescription: "Descripción"
+        tagDescription: "Descripción",
+        valueType: "Tipo de valor",
+        valueTypeNumeric: "Numérico",
+        valueTypeBinary: "Binario",
+        tagMin: "Mínimo",
+        tagMax: "Máximo",
+        tagValueStep: "Incremento",
+        binaryValueA: "Valor A",
+        binaryValueB: "Valor B",
+        binaryLabelA: "Texto A",
+        binaryLabelB: "Texto B",
+        constraintsTimeSeriesOnly: "Los límites de valor y las etiquetas binarias solo se aplican por ahora a los modelos de series temporales.",
+        minGreaterOrEqualMax: "El mínimo debe ser menor que el máximo",
+        valueStepMustBePositive: "El incremento debe ser mayor que 0",
+        binaryValuesMustDiffer: "El valor A y el valor B deben ser distintos",
+        mustBeNumber: "Introduce un número válido"
     }
 }

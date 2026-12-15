@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.0 (2026-12-15)
+
+- Optional value limits (min/max/value increment) and binary two-value tags for time series models.
+- Time series: the active line can be changed after predicting, to inspect the lines.
+
 ## 1.7.2 (2026-12-02)
 
 - Added a _Name_ field to tags; _Description_ is now an optional text shown on hover. Existing tags keep their text as the name.

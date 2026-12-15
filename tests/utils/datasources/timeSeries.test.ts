@@ -6,18 +6,22 @@ import {
     alignPredictionTimestamps,
     appendSeriesModifier,
     buildTimeSeriesRequestBody,
+    countClampedPoints,
     countModifiedPoints,
     formatTimestamp,
     getEffectiveSeries,
+    getModifiedSeries,
     getModifierSample,
     getPointStates,
     hasLineModifications,
     parseTimeSeriesOutput,
     prepareTimeSeriesScenarios,
+    SeriesModifierError,
+    validateSeriesModifier,
 } from 'utils/datasources/timeSeries';
 import { ModelDefault } from 'utils/default';
 import { idDefault, idNew } from 'utils/constants';
-import { Calc, IData, IDataCollection, IFormat, IModel, ISeriesModifier, SeriesModifierOperation } from 'utils/types';
+import { Calc, IData, IDataCollection, IFormat, IModel, ISeriesModifier, ITag, SeriesModifierOperation, TagValueType } from 'utils/types';
 
 const DAY = 24 * 3600 * 1000;
 const T0 = Date.UTC(2026, 0, 1);
@@ -324,5 +328,71 @@ describe('series modifiers', () => {
         expect(res.map((r) => r.id)).toEqual([idDefault, idNew])
         expect(res[1].data.A).toEqual([10, 25, 35, 40])
         expect(hasLineModifications(col.data[0])).toBe(true)
+    });
+});
+
+describe('tag value constraints in modifiers', () => {
+    const ts5 = [0, 1, 2, 3, 4].map((i) => T0 + i * DAY);
+    const mod = (operation: SeriesModifierOperation, value: number, fromIdx = 0, toIdx = 4, id = 'm'): ISeriesModifier => ({
+        id, operation, value, fromTime: ts5[fromIdx], toTime: ts5[toIdx],
+    });
+    const line = (raw: number[], modifiers: ISeriesModifier[] = []): IData => ({ id: 'T', raw_values: raw, modifiers });
+    const numeric: ITag = { id: 'T', valueType: TagValueType.Numeric, min: 0, max: 10, valueStep: 0.5 };
+    const binary: ITag = { id: 'T', valueType: TagValueType.Binary, binaryOptions: [{ value: 0, label: 'Off' }, { value: 1, label: 'On' }] };
+
+    it('clamps and snaps only inside the modifier range', () => {
+        const data = line([20, 1, 1, 1, -5], [mod(Calc.mul, 3, 1, 3)]);
+        expect(getModifiedSeries(data, ts5, numeric)).toEqual([20, 3, 3, 3, -5]);
+        const big = line([1, 4, 1, 1, 1], [mod(Calc.mul, 3, 0, 1)]);
+        expect(getModifiedSeries(big, ts5, numeric)).toEqual([3, 10, 1, 1, 1]);
+    });
+
+    it('anchors the step at min and avoids float noise', () => {
+        const tag: ITag = { id: 'T', min: 0.05, valueStep: 0.1 };
+        expect(getModifiedSeries(line([0, 0, 0, 0, 0], [mod('set', 0.3)]), ts5, tag)[0]).toBe(0.35);
+        const tag2: ITag = { id: 'T', valueStep: 0.1 };
+        expect(getModifiedSeries(line([0.1, 0.1, 0.1, 0.1, 0.1], [mod(Calc.mul, 3)]), ts5, tag2)[0]).toBe(0.3);
+    });
+
+    it('does not change anything for a legacy tag without constraints', () => {
+        const data = line([1, 2, 3, 4, 5], [mod(Calc.mul, 1000, 1, 2)]);
+        expect(getModifiedSeries(data, ts5, { id: 'T' })).toEqual(getModifiedSeries(data, ts5));
+        expect(getModifiedSeries(data, ts5)).toEqual([1, 2000, 3000, 4, 5]);
+    });
+
+    it('snaps to the nearest binary value and inverts', () => {
+        const data = line([0, 1, 0.8, 0.2, 1], [mod('invert', 0, 0, 3)]);
+        expect(getModifiedSeries(data, ts5, binary)).toEqual([1, 0, 0, 1, 1]);
+        expect(getModifiedSeries(line([0, 1, 0, 1, 0], [mod('set', 1, 1, 2)]), ts5, binary)).toEqual([0, 1, 1, 1, 0]);
+    });
+
+    it('counts the points changed by the constraints in the last modifier', () => {
+        const base = [mod(Calc.sum, 1, 0, 1, 'a')];
+        const next = [...base, mod(Calc.mul, 10, 0, 2, 'b')];
+        expect(countClampedPoints([5, 5, 5, 5, 5], ts5, next, numeric)).toBe(3);
+        expect(countClampedPoints([5, 5, 5, 5, 5], ts5, base, numeric)).toBe(0);
+        expect(countClampedPoints([5, 5, 5, 5, 5], ts5, next)).toBe(0);
+    });
+
+    it('validates modifiers against the tag', () => {
+        const code = (m: ISeriesModifier, tag?: ITag) => {
+            try { validateSeriesModifier(m, tag); return undefined; } catch (e) { return e instanceof SeriesModifierError ? e.code : 'other'; }
+        };
+        expect(code(mod('invert', 0), numeric)).toBe('invertRequiresBinary');
+        expect(code(mod('invert', 0))).toBe('invertRequiresBinary');
+        expect(code(mod('invert', 0), binary)).toBeUndefined();
+        expect(code(mod(Calc.sum, 1), binary)).toBe('binaryOnlyAllowed');
+        expect(code(mod('set', 5), binary)).toBe('binaryOnlyAllowed');
+        expect(code(mod('set', 1), binary)).toBeUndefined();
+        expect(code(mod('set', 11), numeric)).toBe('valueOutOfRange');
+        expect(code(mod('set', 5), numeric)).toBeUndefined();
+        expect(code(mod(Calc.sum, 100), numeric)).toBeUndefined();
+        expect(() => appendSeriesModifier(line([1, 1, 1, 1, 1]), ts5, mod('invert', 0), numeric)).toThrow(SeriesModifierError);
+    });
+
+    it('sends the constrained effective series to the model', () => {
+        const col: IDataCollection = { id: 'c', name: 'c', interval: {} as never, timestamps: ts5, data: [line([5, 5, 5, 5, 5], [mod(Calc.mul, 10, 0, 0)])] };
+        const scenarios = prepareTimeSeriesScenarios(col, [numeric]);
+        expect(scenarios.find((s) => s.id === idNew)?.data.T).toEqual([10, 5, 5, 5, 5]);
     });
 });

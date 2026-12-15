@@ -546,7 +546,7 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
         }}
         </Form>
         <ControlledCollapse label="Model input tags" collapsible isOpen={false} className={css({ color: useTheme2().colors.text.primary })}>
-            <TagsForm currentTags={currentTags} setCurrentTags={setCurrentTags} disabled={disabled} messages={editorMessages} />
+            <TagsForm currentTags={currentTags} setCurrentTags={setCurrentTags} disabled={disabled} messages={editorMessages} isTimeSeries={isTimeSeries} />
         </ControlledCollapse>
         <ControlledCollapse label="Pre-process of input data (optional)" collapsible isOpen={false} className={css({ color: useTheme2().colors.text.primary })}>
             <InlineField label='Scaler' labelWidth={12} disabled={disabled} grow>

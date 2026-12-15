@@ -2,7 +2,7 @@ import { DataFrame, DateTime, dateTime, DurationUnit, rangeUtil } from '@grafana
 import log from 'utils/logger'
 import { createContext } from 'react'
 import { ContextDefault } from './default'
-import { FormatTags, IContext, IDataCollection, IExtraCalc, IFormat, IModel, ISelect, ITag, Language, ModelType } from './types'
+import { FormatTags, IContext, IDataCollection, IExtraCalc, IFormat, IBinaryOption, IModel, ISelect, ITag, Language, ModelType, TagValueType } from './types'
 import { ILocalization } from './localization/scheme'
 import { messages_es } from './localization/es'
 import { messages_en } from './localization/en'
@@ -16,10 +16,136 @@ export const Context = createContext<IContext>(ContextDefault)
  */
 export const migrateTag = (tag: ITag): ITag => {
   if (tag.name !== undefined) {
-    return { ...tag }
+    return sanitizeTagConstraints({ ...tag })
   }
   const { description, ...rest } = tag
-  return { ...rest, name: description ?? '' }
+  return sanitizeTagConstraints({ ...rest, name: description ?? '' })
+}
+
+/* -------------------------------------------------- */
+/* TAG VALUE CONSTRAINTS (min / max / step / binary) */
+/* -------------------------------------------------- */
+
+/** Significant digits kept when snapping, to hide floating point noise (0.1 * 3 = 0.30000000000000004). */
+const CONSTRAINT_PRECISION_DIGITS = 12
+
+const roundNoise = (value: number): number => Number(value.toPrecision(CONSTRAINT_PRECISION_DIGITS))
+
+const isValidBinaryOptions = (options: unknown): options is [IBinaryOption, IBinaryOption] =>
+  Array.isArray(options) && options.length === 2 &&
+  options.every((o) => typeof o === 'object' && o !== null && Number.isFinite((o as IBinaryOption).value)) &&
+  (options[0] as IBinaryOption).value !== (options[1] as IBinaryOption).value
+
+/** Binary options of a tag when it is a valid binary tag (`valueType` Binary and two finite, distinct values). */
+export const getBinaryOptions = (tag?: ITag): [IBinaryOption, IBinaryOption] | undefined =>
+  tag?.valueType === TagValueType.Binary && isValidBinaryOptions(tag.binaryOptions) ? tag.binaryOptions : undefined
+
+/** True when the tag is binary with valid options; a binary tag with invalid options is treated as numeric. */
+export const isBinaryTag = (tag?: ITag): boolean => getBinaryOptions(tag) !== undefined
+
+/** Text of a value of a tag: the label of the binary option with that value, otherwise the number as text. */
+export const getTagValueLabel = (tag: ITag | undefined, value: number): string => {
+  const label = getBinaryOptions(tag)?.find((o) => o.value === value)?.label
+  return label && label.trim() !== '' ? label : String(value)
+}
+
+/** Finite limits of a numeric tag; both are ignored when they are contradictory (min > max). */
+const getNumericLimits = (tag: ITag): { min?: number, max?: number, step?: number } => {
+  let min = Number.isFinite(tag.min) ? tag.min : undefined
+  let max = Number.isFinite(tag.max) ? tag.max : undefined
+  if (min !== undefined && max !== undefined && min > max) {
+    min = undefined
+    max = undefined
+  }
+  const step = tag.valueStep !== undefined && Number.isFinite(tag.valueStep) && tag.valueStep > 0 ? tag.valueStep : undefined
+  return { min, max, step }
+}
+
+/** True when the tag is numeric and has any effective limit (min, max or valueStep). */
+export const hasNumericConstraints = (tag?: ITag): boolean => {
+  if (!tag || isBinaryTag(tag)) return false
+  const { min, max, step } = getNumericLimits(tag)
+  return min !== undefined || max !== undefined || step !== undefined
+}
+
+/**
+ * Forces a value into what the tag allows: numeric tags are clamped to [min, max] and snapped to the grid
+ * `min + k * valueStep` (anchored at 0 without min); binary tags take the nearest of their two values (tie: the first).
+ * Tags without constraints and non finite values are returned unchanged.
+ */
+export const constrainTagValue = (tag: ITag | undefined, value: number): number => {
+  if (!tag || !Number.isFinite(value)) return value
+
+  const binary = getBinaryOptions(tag)
+  if (binary) {
+    return Math.abs(value - binary[1].value) < Math.abs(value - binary[0].value) ? binary[1].value : binary[0].value
+  }
+
+  const { min, max, step } = getNumericLimits(tag)
+  let result = value
+  if (min !== undefined) result = Math.max(result, min)
+  if (max !== undefined) result = Math.min(result, max)
+  if (step === undefined) return result
+
+  const anchor = min ?? 0
+  // Grid index closest to the value, moved inside [min, max] so snapping never leaves the limits
+  let index = Math.round((result - anchor) / step)
+  if (max !== undefined && roundNoise(anchor + index * step) > max) index = Math.floor(roundNoise((max - anchor) / step))
+  if (min !== undefined && roundNoise(anchor + index * step) < min) index = Math.ceil(roundNoise((min - anchor) / step))
+  const snapped = roundNoise(anchor + index * step)
+  // No grid point inside the limits (range narrower than a step): keep the clamped value
+  if ((max !== undefined && snapped > max) || (min !== undefined && snapped < min)) return result
+  return snapped
+}
+
+/** Number of finite values that `constrainTagValue` would change (out of range, off step or not a binary value). */
+export const findConstraintViolations = (tag: ITag | undefined, values: Array<number | null | undefined>): number =>
+  values.filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && constrainTagValue(tag, v) !== v).length
+
+/**
+ * Returns a copy of the tag without invalid constraint fields (public config that may come from a hand edited
+ * dashboard or JSON import) and without the fields of the other value type. Never throws.
+ */
+export const sanitizeTagConstraints = (tag: ITag): ITag => {
+  const { valueType, min, max, valueStep, binaryOptions, ...rest } = tag
+  const dropped: string[] = []
+  const result: ITag = { ...rest }
+  if (valueType !== undefined) result.valueType = valueType
+
+  if (valueType === TagValueType.Binary) {
+    if (isValidBinaryOptions(binaryOptions)) {
+      result.binaryOptions = binaryOptions.map((o) => {
+        const option: IBinaryOption = { value: o.value }
+        if (typeof o.label === 'string') option.label = o.label
+        else if (o.label !== undefined) dropped.push('binaryOptions.label')
+        return option
+      }) as [IBinaryOption, IBinaryOption]
+    } else if (binaryOptions !== undefined) {
+      dropped.push('binaryOptions')
+    }
+    ;(['min', 'max', 'valueStep'] as const).forEach((key) => { if (tag[key] !== undefined) dropped.push(key) })
+  } else {
+    const validMin = min !== undefined && Number.isFinite(min)
+    const validMax = max !== undefined && Number.isFinite(max)
+    if (min !== undefined && !validMin) dropped.push('min')
+    if (max !== undefined && !validMax) dropped.push('max')
+    if (validMin && validMax && (min as number) >= (max as number)) {
+      dropped.push('min', 'max')
+    } else {
+      if (validMin) result.min = min
+      if (validMax) result.max = max
+    }
+    if (valueStep !== undefined) {
+      if (Number.isFinite(valueStep) && valueStep > 0) result.valueStep = valueStep
+      else dropped.push('valueStep')
+    }
+    if (binaryOptions !== undefined) dropped.push('binaryOptions')
+  }
+
+  if (dropped.length > 0) {
+    log.warn(`[sanitizeTagConstraints] Invalid constraints dropped from tag '${tag.id}':`, dropped)
+  }
+  return result
 }
 
 /**

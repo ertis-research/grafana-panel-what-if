@@ -1,5 +1,5 @@
 import { messages_en } from "./localization/en";
-import { FormatTags, IContext, IDataCollection, IFormat, IModel, IInterval, ITag, Language, Method, IntervalTypeEnum, IExtraCalc, Calc, ExtraCalcFormat, WhenApplyEnum, IDynamicField, TypeDynamicField, LogLevelPanel, IECTagIter, ModelType } from "./types";
+import { FormatTags, IContext, IDataCollection, IFormat, IModel, IInterval, ITag, Language, Method, IntervalTypeEnum, IExtraCalc, Calc, ExtraCalcFormat, WhenApplyEnum, IDynamicField, TypeDynamicField, LogLevelPanel, IECTagIter, ModelType, TagValueType } from "./types";
 
 export const PreprocessCodeDefault = "console.log('Preprocess')"
 
@@ -74,7 +74,8 @@ export const TagDefault: ITag = {
     name: "",
     category: "default",
     readOnly: false,
-    visible: true
+    visible: true,
+    valueType: TagValueType.Numeric
 }
 
 export const ContextDefault: IContext = {

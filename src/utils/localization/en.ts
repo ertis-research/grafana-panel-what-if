@@ -128,8 +128,8 @@ export const messages_en: ILocalization = {
             zoomOut: "Zoom out",
             panLeft: "Move left",
             panRight: "Move right",
-            legendOriginal: "{line} original",
-            legendModified: "{line} modified",
+            legendOriginal: "Original",
+            legendModified: "Modified",
             legendManualChange: "Manual change",
             legendModifierChange: "Modifier change",
             inputLinesLabel: "Input:",
@@ -140,7 +140,16 @@ export const messages_en: ILocalization = {
             noSeries: "The model did not return a series for this connection.",
             alignedByIndex: "The model did not return timestamps and the prediction is longer than the input: the X axis shows the point index.",
             validateNoTimestamps: "The collection has no timestamps. Import the data again.",
-            validateLengthMismatch: "The series of these tags do not have as many points as timestamps: "
+            validateLengthMismatch: "The series of these tags do not have as many points as timestamps: ",
+            modifierSetTo: "Set to {value}",
+            modifierInvert: "Invert (⇄)",
+            toggleBinaryValue: "Change to {value}",
+            clampedPreview: "{count} points will be adjusted to the tag limits",
+            clampedPreviewRange: "{count} points will be adjusted to the tag limits {range}",
+            importedViolations: "{count} imported values do not fit the tag configuration and are kept unchanged",
+            errorBinaryOnlyAllowed: "Binary tags only allow setting one of their two values or inverting",
+            errorValueOutOfRange: "The value is outside the limits of the tag",
+            errorInvertRequiresBinary: "Invert is only allowed in binary tags"
         }
     },
     _editors: {
@@ -212,6 +221,21 @@ export const messages_en: ILocalization = {
         moveDown: "Move down",
         hidden: "Hidden",
         tagName: "Name",
-        tagDescription: "Description"
+        tagDescription: "Description",
+        valueType: "Value type",
+        valueTypeNumeric: "Numeric",
+        valueTypeBinary: "Binary",
+        tagMin: "Min",
+        tagMax: "Max",
+        tagValueStep: "Increment",
+        binaryValueA: "Value A",
+        binaryValueB: "Value B",
+        binaryLabelA: "Label A",
+        binaryLabelB: "Label B",
+        constraintsTimeSeriesOnly: "Value limits and binary tags currently apply only to time series models.",
+        minGreaterOrEqualMax: "Min must be lower than Max",
+        valueStepMustBePositive: "The increment must be greater than 0",
+        binaryValuesMustDiffer: "Value A and Value B must be different",
+        mustBeNumber: "Enter a valid number"
     }
 }

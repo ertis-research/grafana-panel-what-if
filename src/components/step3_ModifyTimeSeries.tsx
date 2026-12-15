@@ -2,13 +2,13 @@ import React, { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type uPlot from 'uplot'
 import { AppEvents, colorManipulator, dateTimeFormat, SelectableValue } from '@grafana/data'
 import { getAppEvents, locationService } from '@grafana/runtime'
-import { AxisPlacement, ScaleDirection, ScaleOrientation, VisibilityMode } from '@grafana/schema'
+import { AxisPlacement, GraphDrawStyle, LineInterpolation, ScaleDirection, ScaleOrientation, VisibilityMode } from '@grafana/schema'
 import { Alert, Badge, Button, ConfirmModal, CustomScrollbar, Field, Icon, IconButton, Input, Modal, RadioButtonGroup, Select, Tooltip, UPlotChart, UPlotConfigBuilder, useTheme2 } from '@grafana/ui'
-import { Context, collectionsToSelect, futureDate, getTagDescription, getTagLabel, round } from 'utils/utils'
+import { Context, collectionsToSelect, constrainTagValue, findConstraintViolations, futureDate, getBinaryOptions, getTagDescription, getTagLabel, getTagValueLabel, isBinaryTag, round } from 'utils/utils'
 import { Calc, IData, IDataCollection, IModel, ISelect, ISeriesModifier, ITag, SeriesModifierOperation, SeriesPointState } from 'utils/types'
 import { Steps } from 'utils/constants'
 import { saveVariableValue } from 'utils/datasources/grafana'
-import { appendSeriesModifier, countModifiedPoints, getEffectiveSeries, getModifiedSeries, getModifierSample, getPointStates, hasLineModifications } from 'utils/datasources/timeSeries'
+import { appendSeriesModifier, countClampedPoints, countModifiedPoints, getEffectiveSeries, getModifiedSeries, getModifierSample, getPointStates, hasLineModifications, SeriesModifierError } from 'utils/datasources/timeSeries'
 import log from 'utils/logger'
 import { CHART_AREA_MIN_HEIGHT_PX, getChartAreaStyle, PANEL_SECTION_BOTTOM_GAP_PX, useElementSize, usePanelSectionSizing } from 'utils/useElementSize'
 import { CHART_TIME_ZONE, ChartTooltip, formatChartTime, formatNumber, HoverEntry, LegendEntry, timeAxisConfig, useChartTooltip, useXZoom, ZoomControls } from 'components/timeSeriesChartCommon'
@@ -39,15 +39,47 @@ const MODIFIER_MARKER_RADIUS_PX = 4
 /** Unique id for a new modifier. */
 const newModifierId = (): string => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 
-/** Symbol of a modifier, e.g. "×2", "−5", "+10%", "=3". */
-const formatModifierSymbol = (operation: SeriesModifierOperation, value: number): string => {
+/** Value of a tag as shown to the user: the label of a binary option when it has one, otherwise the number. */
+const formatTagValue = (tag: ITag | undefined, value: number): string =>
+    getBinaryOptions(tag)?.some((o) => o.value === value) ? getTagValueLabel(tag, value) : formatNumber(value)
+
+const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
+
+/** Finite min/max of a numeric tag (none when the tag is binary or the limits are contradictory). */
+const getNumericLimits = (tag?: ITag): { min?: number, max?: number } => {
+    if (!tag || isBinaryTag(tag)) return {}
+    const min = isFiniteNumber(tag.min) ? tag.min : undefined
+    const max = isFiniteNumber(tag.max) ? tag.max : undefined
+    return (min !== undefined && max !== undefined && min > max) ? {} : { min, max }
+}
+
+/** Text of the allowed range of a tag: "0 – 100", "≥ 0", "≤ 100" (undefined without limits); `brackets` gives "[0, 100]". */
+const formatLimitsRange = (tag: ITag | undefined, brackets = false): string | undefined => {
+    const { min, max } = getNumericLimits(tag)
+    if (min !== undefined && max !== undefined) return brackets ? `[${formatNumber(min)}, ${formatNumber(max)}]` : `${formatNumber(min)} – ${formatNumber(max)}`
+    if (min !== undefined) return `≥ ${formatNumber(min)}`
+    if (max !== undefined) return `≤ ${formatNumber(max)}`
+    return undefined
+}
+
+/** Series shape of a tag: binary values are drawn as steps (the value holds until the next point). */
+const getSeriesShape = (tag: ITag) => isBinaryTag(tag)
+    ? { drawStyle: GraphDrawStyle.Line, lineInterpolation: LineInterpolation.StepAfter }
+    : {}
+
+/** Binary choices of the modifier dialog: set to the first value, set to the second one, or swap them. */
+type BinaryModifierChoice = 'setA' | 'setB' | 'invert'
+
+/** Symbol of a modifier, e.g. "×2", "−5", "+10%", "=3" ("=On" for a binary value with label). */
+const formatModifierSymbol = (operation: SeriesModifierOperation, value: number, tag?: ITag): string => {
     switch (operation) {
         case Calc.sum: return `+${value}`
         case Calc.sub: return `−${value}`
         case Calc.mul: return `×${value}`
         case Calc.div: return `÷${value}`
         case 'percent': return `${value >= 0 ? '+' : ''}${value}%`
-        case 'set': return `=${value}`
+        case 'set': return `=${isBinaryTag(tag) ? formatTagValue(tag, value) : value}`
+        case 'invert': return '⇄'
     }
 }
 
@@ -105,6 +137,8 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
     const [modifierFromIdx, setModifierFromIdx] = useState(0)
     const [modifierToIdx, setModifierToIdx] = useState(0)
     const [modifierError, setModifierError] = useState<string | undefined>()
+    // Operation chosen in the dialog of a binary tag (numeric tags use `modifierOperation` and the value text)
+    const [binaryChoice, setBinaryChoice] = useState<BinaryModifierChoice>('setA')
     // Wide layout: the card fills down to the panel bottom and the chart/list takes what is left (never below its minimum).
     // Stacked layout: natural card height with a fixed chart height. See `usePanelSectionSizing`.
     const sectionRef = useRef<HTMLDivElement>(null)
@@ -131,8 +165,14 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
     }, [model, collection, timestamps, theme])
 
     const activeLine = plotTags.find((p) => p.tag.id === activeTagId) ?? plotTags[0]
+    const activeBinaryOptions = getBinaryOptions(activeLine?.tag)
+
     // Only for display: lines are always identified by the tag id
     const activeLineLabel = activeLine ? getTagLabel(activeLine.tag) : ''
+    // Imported values of the active line that do not fit its tag configuration: only warned, never altered
+    const activeViolations = useMemo(
+        () => activeLine ? findConstraintViolations(activeLine.tag, activeLine.data.raw_values ?? []) : 0,
+        [activeLine])
 
     // Values of the active line as they are drawn (including the drag in progress)
     const activeValues: Array<number | null> = useMemo(() => {
@@ -142,17 +182,17 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
     }, [activeLine, dragValues])
 
     const activeEffective: number[] = useMemo(
-        () => (activeLine && timestamps) ? getEffectiveSeries(activeLine.data, timestamps, activeValues) : [],
+        () => (activeLine && timestamps) ? getEffectiveSeries(activeLine.data, timestamps, activeValues, activeLine.tag) : [],
         [activeLine, timestamps, activeValues])
 
     // Source of every point of the active line (original / manual change / modifier)
     const activeStates: SeriesPointState[] = useMemo(
-        () => (activeLine && timestamps) ? getPointStates(activeLine.data, timestamps, activeValues) : [],
+        () => (activeLine && timestamps) ? getPointStates(activeLine.data, timestamps, activeValues, activeLine.tag) : [],
         [activeLine, timestamps, activeValues])
 
     // Active line with only its modifiers applied: a manual value equal to it is not an override
     const activeBase: number[] = useMemo(
-        () => (activeLine && timestamps) ? getModifiedSeries(activeLine.data, timestamps) : [],
+        () => (activeLine && timestamps) ? getModifiedSeries(activeLine.data, timestamps, activeLine.tag) : [],
         [activeLine, timestamps])
 
     const canEdit = !disabled && !!activeLine && !activeLine.tag.readOnly
@@ -164,6 +204,9 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
         states: [] as SeriesPointState[],
         base: [] as number[],
         canEdit: false,
+        tag: undefined as ITag | undefined,
+        limits: {} as { min?: number, max?: number },
+        limitColor: '',
         markerColor: '',
         modifierMarkerColor: '',
         outlineColor: ''
@@ -174,6 +217,9 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
         states: activeStates,
         base: activeBase,
         canEdit,
+        tag: activeLine?.tag,
+        limits: getNumericLimits(activeLine?.tag),
+        limitColor: theme.colors.text.secondary,
         markerColor: theme.colors.warning.main,
         modifierMarkerColor: theme.colors.info.main,
         outlineColor: theme.colors.text.primary
@@ -235,11 +281,28 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
 
     const openModifier = () => {
         setModifierOperation(Calc.sum)
+        setBinaryChoice('setA')
         setModifierValueText('')
         setModifierFromIdx(0)
         setModifierToIdx(Math.max(0, (timestamps?.length ?? 1) - 1))
         setModifierError(undefined)
         setModifierOpen(true)
+    }
+
+    /** Operation and value of the modifier form: a binary tag maps its choice to 'set' to an option value or 'invert'. */
+    const getModifierInput = (): { operation: SeriesModifierOperation, value: number } => {
+        if (!activeBinaryOptions) return { operation: modifierOperation, value: Number(modifierValueText) }
+        if (binaryChoice === 'invert') return { operation: 'invert', value: 0 }
+        return { operation: 'set', value: activeBinaryOptions[binaryChoice === 'setA' ? 0 : 1].value }
+    }
+
+    /** Localized text of the validation errors caused by the tag constraints. */
+    const getModifierErrorText = (err: SeriesModifierError): string => {
+        switch (err.code) {
+            case 'binaryOnlyAllowed': return tsMsgs.errorBinaryOnlyAllowed
+            case 'valueOutOfRange': return tsMsgs.errorValueOutOfRange
+            case 'invertRequiresBinary': return tsMsgs.errorInvertRequiresBinary
+        }
     }
 
     /** Appends the modifier of the form to the active line; the dialog stays open to show the updated list. */
@@ -248,18 +311,17 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
         try {
             const modifier: ISeriesModifier = {
                 id: newModifierId(),
-                operation: modifierOperation,
-                value: Number(modifierValueText),
+                ...getModifierInput(),
                 fromTime: timestamps[modifierFromIdx],
                 toTime: timestamps[modifierToIdx]
             }
-            commitLineModifiers(activeLine.tag.id, appendSeriesModifier(activeLine.data, timestamps, modifier))
-            log.info('[applyModifier] Modifier added:', { line: activeLine.tag.id, operation: modifierOperation, from: modifier.fromTime, to: modifier.toTime })
+            commitLineModifiers(activeLine.tag.id, appendSeriesModifier(activeLine.data, timestamps, modifier, activeLine.tag))
+            log.info('[applyModifier] Modifier added:', { line: activeLine.tag.id, operation: modifier.operation, from: modifier.fromTime, to: modifier.toTime })
             setModifierValueText('')
             setModifierError(undefined)
         } catch (err) {
             log.error('[applyModifier] Modifier failed:', err)
-            setModifierError(tsMsgs.modifierFailed + (err instanceof Error ? err.message : String(err)))
+            setModifierError(tsMsgs.modifierFailed + (err instanceof SeriesModifierError ? getModifierErrorText(err) : err instanceof Error ? err.message : String(err)))
         }
     }
 
@@ -278,7 +340,9 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
     /** Sets the manual value of a point; null (or the value the modifiers already give) leaves no override. */
     const setPointValue = (idx: number, value: number | null) => {
         if (!activeLine || !activeLine.data.raw_values) return
-        const values = activeValues.map((v, i) => i === idx ? (value === activeBase[idx] ? null : value) : v)
+        // Manual values must respect the tag (the domain does not constrain overrides)
+        const constrained = value === null ? null : constrainTagValue(activeLine.tag, value)
+        const values = activeValues.map((v, i) => i === idx ? (constrained === activeBase[idx] ? null : constrained) : v)
         commitLineValues(activeLine.tag.id, values)
     }
 
@@ -299,13 +363,16 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
 
     const chartData: uPlot.AlignedData = useMemo(() => {
         if (!timestamps || !activeLine) return [[]]
-        const lines: number[][] = plotTags.map((p) => p.tag.id === activeLine.tag.id ? activeEffective : getEffectiveSeries(p.data, timestamps))
+        const lines: number[][] = plotTags.map((p) => p.tag.id === activeLine.tag.id ? activeEffective : getEffectiveSeries(p.data, timestamps, undefined, p.tag))
         // The original series of the active line is also drawn (dashed "ghost") to compare with the modified one
         return [timestamps.map((t) => t / 1000), ...lines, activeLine.data.raw_values ?? []]
     }, [timestamps, plotTags, activeLine, activeEffective])
 
     const activeTagKey = activeLine?.tag.id
-    const plotSignature = plotTags.map((p) => p.tag.id).join('|')
+    // Structure of the lines: ids and which ones are drawn as steps (binary)
+    const plotSignature = plotTags.map((p) => p.tag.id + (isBinaryTag(p.tag) ? ':binary' : '')).join('|')
+    // The scale and axis of the active line depend on its constraints
+    const activeConstraintKey = JSON.stringify(activeLine ? [activeLine.tag.valueType, activeLine.tag.min, activeLine.tag.max, activeLine.tag.binaryOptions] : null)
 
     // The config is only rebuilt when the structure changes (lines, active line, theme, editability), not on every value change
     const config = useMemo(() => {
@@ -321,11 +388,31 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
             direction: ScaleDirection.Up,
             range: (_u, min, max) => {
                 if (frozenRangeRef.current) return frozenRangeRef.current
-                const pad = (max - min) * 0.1 || Math.abs(max) * 0.1 || 1
-                return [min - pad, max + pad]
+                const binary = getBinaryOptions(viewRef.current.tag)
+                if (binary) {
+                    // Fixed range around the two values, with room to see (and drag to) both
+                    const low = Math.min(binary[0].value, binary[1].value)
+                    const high = Math.max(binary[0].value, binary[1].value)
+                    const binaryPad = (high - low) * 0.25
+                    return [low - binaryPad, high + binaryPad]
+                }
+                // The limits are part of the range, otherwise a drag (clamped to the frozen range) could never reach them
+                const { min: limitMin, max: limitMax } = viewRef.current.limits
+                const low = limitMin !== undefined ? Math.min(min, limitMin) : min
+                const high = limitMax !== undefined ? Math.max(max, limitMax) : max
+                const pad = (high - low) * 0.1 || Math.abs(high) * 0.1 || 1
+                return [low - pad, high + pad]
             }
         })
-        builder.addAxis({ scaleKey: ACTIVE_SCALE, placement: AxisPlacement.Left, theme, color: activeLine.color, label: activeLineLabel })
+        const binaryOptions = getBinaryOptions(activeLine.tag)
+        builder.addAxis({
+            scaleKey: ACTIVE_SCALE, placement: AxisPlacement.Left, theme, color: activeLine.color, label: activeLineLabel,
+            // Binary tags only have ticks at their two values, named with their labels
+            ...(binaryOptions ? {
+                splits: () => binaryOptions.map((o) => o.value).sort((a, b) => a - b),
+                values: (_u: uPlot, splits: number[]) => splits.map((v) => getTagValueLabel(activeLine.tag, v))
+            } : {})
+        })
 
         plotTags.forEach((p) => {
             const isActive = p.tag.id === activeLine.tag.id
@@ -340,7 +427,8 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
                 lineColor: isActive ? p.color : colorManipulator.alpha(p.color, 0.25),
                 lineWidth: isActive ? 2 : 1,
                 showPoints: VisibilityMode.Never,
-                spanNulls: true
+                spanNulls: true,
+                ...getSeriesShape(p.tag)
             })
         })
         // Original series of the active line (ghost)
@@ -351,7 +439,8 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
             lineWidth: 1.5,
             lineStyle: { fill: 'dash', dash: [6, 6] },
             showPoints: VisibilityMode.Never,
-            spanNulls: true
+            spanNulls: true,
+            ...getSeriesShape(activeLine.tag)
         })
 
         // X zoom by drag selection; a mousedown on an editable point starts a point drag instead
@@ -360,7 +449,7 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
             onDoubleClick: (e, u) => resetModifiedPointAt(u, e)
         })
 
-        // Big marker with outline over the modified points of the active line
+        // Dashed reference lines at the min / max of the active tag and big marker with outline over the modified points
         builder.addHook('draw', (u: uPlot) => {
             const view = viewRef.current
             const xs = u.data[0]
@@ -369,6 +458,18 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
             ctx.beginPath()
             ctx.rect(u.bbox.left, u.bbox.top, u.bbox.width, u.bbox.height)
             ctx.clip()
+            ;[view.limits.min, view.limits.max].forEach((limit) => {
+                if (limit === undefined) return
+                const y = u.valToPos(limit, ACTIVE_SCALE, true)
+                ctx.beginPath()
+                ctx.setLineDash([6 * devicePixelRatio, 4 * devicePixelRatio])
+                ctx.lineWidth = devicePixelRatio
+                ctx.strokeStyle = view.limitColor
+                ctx.moveTo(u.bbox.left, y)
+                ctx.lineTo(u.bbox.left + u.bbox.width, y)
+                ctx.stroke()
+            })
+            ctx.setLineDash([])
             view.states.forEach((state, i) => {
                 if (state === 'original') return
                 // Manual changes: big warning marker; points changed only by a modifier: smaller info marker
@@ -392,7 +493,7 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
 
         return builder
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [activeTagKey, activeLineLabel, plotSignature, timestamps, theme, zoom.attach, zoom.xRange, chartTooltip.update])
+    }, [activeTagKey, activeConstraintKey, activeLineLabel, plotSignature, timestamps, theme, zoom.attach, zoom.xRange, chartTooltip.update])
 
     /** Point of the active line (modified or not) within the hit radius of the mouse, with the mouse Y in px; null when none. */
     const findPointAt = (u: uPlot, clientX: number, clientY: number): { idx: number, top: number } | null => {
@@ -449,7 +550,9 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
             const onMove = (ev: MouseEvent) => {
                 const top = ev.clientY - rect.top
                 const y = Math.min(yMax, Math.max(yMin, u.posToVal(top, ACTIVE_SCALE)))
-                current = current.map((v, i) => i === hit.idx ? Number(y.toPrecision(6)) : v)
+                // Binary tags snap to the nearest value; numeric ones are clamped and snapped to the increment
+                const constrained = constrainTagValue(viewRef.current.tag, Number(y.toPrecision(6)))
+                current = current.map((v, i) => i === hit.idx ? constrained : v)
                 moved = true
                 setDragValues({ tagId, idx: hit.idx, values: current })
             }
@@ -512,8 +615,8 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
     const chartWidth = Math.max(100, contentSize.width)
     const chartHeight = Math.max(CHART_AREA_MIN_HEIGHT_PX, contentSize.height)
 
-    const modifiedActive = countModifiedPoints(activeLine?.data, timestamps)
-    const modifiedTotal = plotTags.reduce((acc, p) => acc + countModifiedPoints(p.data, timestamps), 0)
+    const modifiedActive = countModifiedPoints(activeLine?.data, timestamps, activeLine?.tag)
+    const modifiedTotal = plotTags.reduce((acc, p) => acc + countModifiedPoints(p.data, timestamps, p.tag), 0)
     const anyModificationActive = hasLineModifications(activeLine?.data)
     const anyModificationTotal = collection?.data.some(hasLineModifications) ?? false
 
@@ -527,11 +630,13 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
         const value = activeEffective[hoverIdx]
         const state = activeStates[hoverIdx]
         const content = state === 'original'
-            ? formatNumber(original)
+            ? formatTagValue(activeLine.tag, original)
             : <>
                 {tsMsgs.originalToNew
-                    .replace('{original}', formatNumber(original))
-                    .replace('{new}', formatNumber(value))
+                    // A percentage / difference makes no sense between the two values of a binary tag
+                    .replace(activeBinaryOptions ? ' ({delta})' : '', '')
+                    .replace('{original}', formatTagValue(activeLine.tag, original))
+                    .replace('{new}', formatTagValue(activeLine.tag, value))
                     .replace('{delta}', formatPercentage(original, value) || formatNumber(value - original))}
                 <span style={{ marginLeft: '6px', color: state === 'manual' ? theme.colors.warning.text : theme.colors.info.text }}>
                     ({state === 'manual' ? tsMsgs.sourceManual : tsMsgs.sourceModifier})
@@ -544,8 +649,8 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
     const activeLineLegend = () => {
         if (!activeLine) return null
         return <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', fontSize: theme.typography.bodySmall.fontSize }}>
-            <LegendEntry kind='dashed' color={colorManipulator.alpha(activeLine.color, 0.7)} text={tsMsgs.legendOriginal.replace('{line}', () => activeLineLabel)} />
-            <LegendEntry kind='solid' color={activeLine.color} text={tsMsgs.legendModified.replace('{line}', () => activeLineLabel)} />
+            <LegendEntry kind='dashed' color={colorManipulator.alpha(activeLine.color, 0.7)} text={tsMsgs.legendOriginal} />
+            <LegendEntry kind='solid' color={activeLine.color} text={tsMsgs.legendModified} />
             <LegendEntry kind='marker-big' color={theme.colors.warning.main} text={tsMsgs.legendManualChange} dimmed={!activeStates.includes('manual')} />
             <LegendEntry kind='marker-small' color={theme.colors.info.main} text={tsMsgs.legendModifierChange} dimmed={!activeStates.includes('modifier')} />
         </div>
@@ -554,11 +659,12 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
     const legend = <div style={{ display: 'flex', flexWrap: 'wrap', gap: theme.spacing(0.5, 1) }}>
         {plotTags.map((p) => {
             const isActive = p.tag.id === activeLine?.tag.id
-            // The Tooltip wraps a span because disabled buttons do not fire hover events
-            return <Tooltip key={p.tag.id} show={getTagDescription(p.tag) === '' ? false : undefined} content={getTagDescription(p.tag)}><span><button type='button' aria-pressed={isActive} disabled={disabled} onClick={() => setActiveTagId(p.tag.id)}
+            const tooltipContent = getTagDescription(p.tag)
+            // Selecting a line is always allowed (also after predicting, to inspect the lines); editing is gated by canEdit
+            return <Tooltip key={p.tag.id} show={tooltipContent === '' ? false : undefined} content={tooltipContent}><span><button type='button' aria-pressed={isActive} onClick={() => setActiveTagId(p.tag.id)}
                 style={{
                     // Same text and swatch size as the input line chips of the results chart
-                    cursor: disabled ? 'default' : 'pointer', padding: '1px 8px', borderRadius: theme.shape.radius.pill, display: 'flex', alignItems: 'center',
+                    cursor: 'pointer', padding: '1px 8px', borderRadius: theme.shape.radius.pill, display: 'flex', alignItems: 'center',
                     fontSize: theme.typography.bodySmall.fontSize,
                     background: isActive ? colorManipulator.alpha(p.color, 0.18) : 'none',
                     border: `1px solid ${isActive ? p.color : theme.colors.border.weak}`,
@@ -591,7 +697,7 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
             .map((i) => ({
                 label: dateTimeFormat(timestamps[i]),
                 value: i,
-                description: isModifiedAt(i) ? `${formatNumber(activeEffective[i] as number)} · ${sourceLabel(i)}` : formatNumber(raw[i])
+                description: isModifiedAt(i) ? `${formatTagValue(activeLine.tag, activeEffective[i])} · ${sourceLabel(i)}` : formatTagValue(activeLine.tag, raw[i])
             }))
         const handleOnSearchPoint = (i: number) => {
             if (isModifiedAt(i)) setFocusPointIdx(i)
@@ -627,15 +733,37 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
                                 outlineOffset: '-2px'
                             }}>
                                 <span>{dateTimeFormat(timestamps[i])}</span>
-                                <span style={{ color: theme.colors.text.secondary }}>{formatNumber(original)}</span>
-                                <Input type='number' step='any' disabled={!canEdit}
+                                <span style={{ color: theme.colors.text.secondary }}>{formatTagValue(activeLine.tag, original)}</span>
+                                {activeBinaryOptions
+                                    ? (() => {
+                                        // State and action kept apart: the current value as text (labels may be long, so it is
+                                        // truncated) and an icon button that switches to the other value
+                                        const current = constrainTagValue(activeLine.tag, isModified ? modified : original)
+                                        const other = activeBinaryOptions[0].value === current ? activeBinaryOptions[1].value : activeBinaryOptions[0].value
+                                        const currentLabel = getTagValueLabel(activeLine.tag, current)
+                                        const toggleText = tsMsgs.toggleBinaryValue.replace('{value}', getTagValueLabel(activeLine.tag, other))
+                                        return <div style={{ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0 }}>
+                                            <Tooltip content={currentLabel}>
+                                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>{currentLabel}</span>
+                                            </Tooltip>
+                                            <IconButton name='exchange-alt' aria-label={toggleText} tooltip={toggleText} disabled={!canEdit}
+                                                onClick={() => {
+                                                    if (isPending) setPendingPointIdx(null)
+                                                    setPointValue(i, other)
+                                                }} />
+                                        </div>
+                                    })()
+                                    : <Input type='number' step={activeLine.tag.valueStep ?? 'any'} min={getNumericLimits(activeLine.tag).min} max={getNumericLimits(activeLine.tag).max} disabled={!canEdit}
                                     key={`${activeLine.tag.id}:${i}:${isModified ? modified : ''}`}
                                     autoFocus={isPending}
                                     defaultValue={isModified ? (modified as number) : ''} placeholder={formatNumber(original)}
                                     onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}
                                     onBlur={(e) => {
                                         const text = e.currentTarget.value.trim()
-                                        const next = text === '' ? null : Number(text)
+                                        // Typed values are forced into the tag limits / increment before being compared and stored
+                                        const typed = text === '' ? null : Number(text)
+                                        const next = typed === null || isNaN(typed) ? typed : constrainTagValue(activeLine.tag, typed)
+                                        if (next !== null && next !== typed) e.currentTarget.value = String(next)
                                         if (isPending) {
                                             // The pending row is committed only with a value different from the original; otherwise it is discarded
                                             setPendingPointIdx(null)
@@ -647,7 +775,7 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
                                         // Clearing the field only removes a manual change; a modifier row has nothing to clear
                                         if (next === null && state !== 'manual') return
                                         if (next !== (isModified ? modified : null)) setPointValue(i, next)
-                                    }} />
+                                    }} />}
                                 {state === 'manual' && <Badge text={tsMsgs.sourceManual} color='orange' tooltip={tsMsgs.sourceManualTooltip} />}
                                 {state === 'modifier' && <Badge text={tsMsgs.sourceModifier} color='blue' tooltip={tsMsgs.sourceModifierTooltip} />}
                                 {!isModified && <span />}
@@ -662,6 +790,11 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
     }
 
     // Modifier dialog validation and preview
+    const binaryChoiceOptions: Array<SelectableValue<BinaryModifierChoice>> = activeBinaryOptions ? [
+        { value: 'setA', label: tsMsgs.modifierSetTo.replace('{value}', () => getTagValueLabel(activeLine?.tag, activeBinaryOptions[0].value)) },
+        { value: 'setB', label: tsMsgs.modifierSetTo.replace('{value}', () => getTagValueLabel(activeLine?.tag, activeBinaryOptions[1].value)) },
+        { value: 'invert', label: tsMsgs.modifierInvert }
+    ] : []
     const modifierOperationOptions: Array<SelectableValue<SeriesModifierOperation>> = [
         { value: Calc.sum, label: tsMsgs.modifierAdd },
         { value: Calc.sub, label: tsMsgs.modifierSubtract },
@@ -672,7 +805,8 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
     ]
     const timeOptions: Array<SelectableValue<number>> = (timestamps ?? []).map((t, i) => ({ label: dateTimeFormat(t), value: i }))
     const modifierValue = Number(modifierValueText)
-    const modifierValueError = modifierValueText.trim() === '' || !Number.isFinite(modifierValue)
+    const modifierInput = getModifierInput()
+    const modifierValueError = activeBinaryOptions ? undefined : modifierValueText.trim() === '' || !Number.isFinite(modifierValue)
         ? tsMsgs.modifierValueRequired
         : (modifierOperation === Calc.div && modifierValue === 0 ? tsMsgs.modifierDivisionByZero : undefined)
     const modifierRangeError = modifierFromIdx > modifierToIdx ? tsMsgs.modifierInvalidRange : undefined
@@ -682,20 +816,28 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
     /** "time: before → after" of the first point of the range of the modifier at `index` of `modifiers`. */
     const sampleText = (modifiers: ISeriesModifier[], index: number): string | undefined => {
         if (!activeLine || !timestamps) return undefined
-        const sample = getModifierSample(activeLine.data, timestamps, modifiers, index)
+        const sample = getModifierSample(activeLine.data, timestamps, modifiers, index, activeLine.tag)
         if (!sample) return undefined
         return tsMsgs.modifierSampleText
             .replace('{time}', dateTimeFormat(sample.timestamp))
-            .replace('{before}', formatNumber(sample.before))
-            .replace('{after}', formatNumber(sample.after))
+            .replace('{before}', formatTagValue(activeLine.tag, sample.before))
+            .replace('{after}', formatTagValue(activeLine.tag, sample.after))
             + (sample.hiddenByOverride ? ' ' + tsMsgs.modifierSampleHidden : '')
     }
 
     const candidateModifier: ISeriesModifier | undefined = (modifierValid && timestamps && timestamps[modifierFromIdx] !== undefined && timestamps[modifierToIdx] !== undefined)
-        ? { id: 'preview', operation: modifierOperation, value: modifierValue, fromTime: timestamps[modifierFromIdx], toTime: timestamps[modifierToIdx] }
+        ? { id: 'preview', ...modifierInput, fromTime: timestamps[modifierFromIdx], toTime: timestamps[modifierToIdx] }
         : undefined
     const modifierPreview = candidateModifier
-        ? tsMsgs.modifierPreview.replace('{operation}', formatModifierSymbol(modifierOperation, modifierValue)).replace('{count}', String(modifierToIdx - modifierFromIdx + 1)).replace('{line}', () => activeLineLabel)
+        ? tsMsgs.modifierPreview.replace('{operation}', formatModifierSymbol(modifierInput.operation, modifierInput.value, activeLine?.tag)).replace('{count}', String(modifierToIdx - modifierFromIdx + 1)).replace('{line}', () => activeLineLabel)
+        : undefined
+    // Points the new modifier would push into the tag limits (clamped / snapped): shown as a warning before applying it
+    const clampedCount = (candidateModifier && activeLine && timestamps)
+        ? countClampedPoints(activeLine.data.raw_values ?? [], timestamps, [...appliedModifiers, candidateModifier], activeLine.tag)
+        : 0
+    const clampedRange = formatLimitsRange(activeLine?.tag, true)
+    const clampedWarning = clampedCount > 0
+        ? (clampedRange ? tsMsgs.clampedPreviewRange.replace('{range}', clampedRange) : tsMsgs.clampedPreview).replace('{count}', String(clampedCount))
         : undefined
     const modifierPreviewSample = candidateModifier ? sampleText([...appliedModifiers, candidateModifier], appliedModifiers.length) : undefined
 
@@ -713,7 +855,7 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
                 {appliedModifiers.map((modifier, idx) => <div key={modifier.id} style={{
                     display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 8px', borderBottom: `1px solid ${theme.colors.border.weak}`
                 }}>
-                    <span style={{ minWidth: '56px', fontWeight: theme.typography.fontWeightBold }}>{formatModifierSymbol(modifier.operation, modifier.value)}</span>
+                    <span style={{ minWidth: '56px', fontWeight: theme.typography.fontWeightBold }}>{formatModifierSymbol(modifier.operation, modifier.value, activeLine?.tag)}</span>
                     <div style={{ flex: 1, minWidth: 0 }}>
                         <div>{modifierRangeText(modifier)}</div>
                         <div style={{ color: theme.colors.text.secondary, fontSize: theme.typography.bodySmall.fontSize }}>{sampleText(appliedModifiers, idx)}</div>
@@ -743,6 +885,10 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
                 </div>
             </div>
             {ready && legend}
+            {ready && activeViolations > 0 && <div style={{ display: 'flex', alignItems: 'center', gap: theme.spacing(0.5), marginTop: theme.spacing(0.5), color: theme.colors.warning.text, fontSize: theme.typography.bodySmall.fontSize }}>
+                <Icon name='exclamation-triangle' size='sm' />
+                <span>{tsMsgs.importedViolations.replace('{count}', String(activeViolations))}</span>
+            </div>}
             {ready && <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: theme.spacing(0.5, 2), marginTop: theme.spacing(0.5) }}>
                 {viewMode === 'chart' ? activeLineLegend() : <span />}
                 <div style={{ display: 'flex', alignItems: 'center', gap: theme.spacing(1), marginTop: theme.spacing(1), color: theme.colors.text.secondary, fontSize: theme.typography.bodySmall.fontSize }}>
@@ -816,12 +962,14 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
         <Modal isOpen={modifierOpen} closeOnEscape closeOnBackdropClick title={tsMsgs.modifierTitle.replace('{line}', () => activeLineLabel)} onDismiss={() => setModifierOpen(false)}>
             {appliedModifiersList()}
             <Field label={tsMsgs.modifierOperation}>
-                <Select options={modifierOperationOptions} value={modifierOperation} onChange={(v) => { if (v.value !== undefined) setModifierOperation(v.value) }} />
+                {activeBinaryOptions
+                    ? <Select options={binaryChoiceOptions} value={binaryChoice} onChange={(v) => { if (v.value !== undefined) setBinaryChoice(v.value) }} />
+                    : <Select options={modifierOperationOptions} value={modifierOperation} onChange={(v) => { if (v.value !== undefined) setModifierOperation(v.value) }} />}
             </Field>
-            <Field label={tsMsgs.modifierValue} invalid={modifierValueText !== '' && !!modifierValueError} error={modifierValueError}>
-                <Input type='number' step='any' autoFocus value={modifierValueText} onChange={(e) => setModifierValueText(e.currentTarget.value)}
+            {!activeBinaryOptions && <Field label={tsMsgs.modifierValue} invalid={modifierValueText !== '' && !!modifierValueError} error={modifierValueError}>
+                <Input type='number' step={modifierOperation === 'set' ? (activeLine?.tag.valueStep ?? 'any') : 'any'} autoFocus value={modifierValueText} onChange={(e) => setModifierValueText(e.currentTarget.value)}
                     onKeyDown={(e) => { if (e.key === 'Enter' && modifierValid) applyModifier() }} />
-            </Field>
+            </Field>}
             <div style={{ display: 'flex', gap: '12px' }}>
                 <div style={{ flex: 1 }}>
                     <Field label={tsMsgs.modifierFrom} invalid={!!modifierRangeError} error={modifierRangeError}>
@@ -835,6 +983,7 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
                 </div>
             </div>
             {modifierPreview && <p style={{ color: theme.colors.text.secondary }}>{modifierPreview}{modifierPreviewSample && <><br />{modifierPreviewSample}</>}</p>}
+            {clampedWarning && <Alert severity='warning' title={clampedWarning} />}
             {modifierError && <Alert severity='error' title={modifierError} />}
             <Modal.ButtonRow>
                 <Button variant='secondary' fill='outline' onClick={() => setModifierOpen(false)}>{tsMsgs.close}</Button>
