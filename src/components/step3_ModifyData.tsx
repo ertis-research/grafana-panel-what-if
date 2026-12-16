@@ -1,7 +1,8 @@
 import { AppEvents, SelectableValue } from '@grafana/data';
-import { Checkbox, Field, HorizontalGroup, Icon, Input, Select, CustomScrollbar, useTheme2, ToolbarButton, ButtonGroup, InlineField, InlineSwitch, Button } from '@grafana/ui';
-import React, { useContext, useState, useEffect, ChangeEvent } from 'react';
-import { Context, defaultIfUndefined, collectionsToSelect, groupBy, deepCopy, futureDate, migrateTags } from '../utils/utils'
+import { Alert, Checkbox, Field, HorizontalGroup, Icon, Input, Select, CustomScrollbar, useTheme2, ToolbarButton, ButtonGroup, InlineField, InlineSwitch, Button, Tooltip } from '@grafana/ui';
+import React, { useContext, useState, useEffect, useMemo, ChangeEvent } from 'react';
+import { Context, defaultIfUndefined, collectionsToSelect, groupBy, deepCopy, futureDate, migrateTags, constrainTagValue, findConstraintViolations, getBinaryOptions, getTagLabel, getTagValueLabel, hasNumericConstraints, isBinaryTag, getEffectiveValueStep } from '../utils/utils'
+import { getIntervalVariations, getValuesFromInterval, newDataToObject } from 'utils/datasources/predictions';
 import { ICategory, IModel, ISelect, ITag, IInterval, IDataCollection, IData, Colors, IntervalColors, IntervalTypeEnum } from '../utils/types'
 import { Steps } from 'utils/constants';
 import { TagHeader } from './tagHeader';
@@ -19,6 +20,9 @@ interface Props {
     deleteCollection: any,
     updateCollection: any
 }
+
+/** Width (grid units) of the new value field, the same for numeric inputs and binary selects. */
+const NEW_VALUE_FIELD_WIDTH = 14
 
 export const ModifyData: React.FC<Props> = ({ model, collections, deleteCollection, updateCollection, currentCollIdx, setCurrentCollIdx }) => {
 
@@ -124,51 +128,48 @@ export const ModifyData: React.FC<Props> = ({ model, collections, deleteCollecti
         setSearchInputValue(event.target.value)
     }
 
-    const handleOnChangeTagValue = (event: ChangeEvent<HTMLInputElement>) => {
+    /** Immutable update of the data of one tag in the current collection (the entry is created when it does not exist). */
+    const updateTagData = (tagId: string, update: (d: IData) => IData, warnMessage: string) => {
         if (currentCollIdx !== undefined && collections && currentCollIdx < collections.length) {
-            const dataIndex = collections[currentCollIdx].data.findIndex((d: IData) => d.id === event.currentTarget.name)
-            const updatedCollectionData = [...collections[currentCollIdx].data]
-            if (dataIndex >= 0) {
-                if (event.target.value === '') {
-                    delete updatedCollectionData[dataIndex].new_value
-                } else {
-                    updatedCollectionData[dataIndex].new_value = event.target.value
-                }
-            } else {
-                updatedCollectionData.push({
-                    id: event.currentTarget.name,
-                    new_value: event.target.value
-                })
-            }
+            const currentData = collections[currentCollIdx].data
+            const dataIndex = currentData.findIndex((d: IData) => d.id === tagId)
+            const updatedCollectionData = (dataIndex >= 0)
+                ? currentData.map((d: IData, i: number) => (i === dataIndex) ? update(d) : d)
+                : [...currentData, update({ id: tagId })]
             updateCollection({
                 ...collections[currentCollIdx],
                 data: updatedCollectionData
             })
         } else {
-            log.warn("[Modify data] Skipped tag value change — invalid collection index.");
+            log.warn(warnMessage);
         }
     }
 
+    /** Sets the new value of a tag; `undefined` or an empty text removes it (no change for that tag). */
+    const setTagNewValue = (tagId: string, value: string | undefined) => {
+        updateTagData(tagId, (d: IData) => {
+            const { new_value, ...rest } = d
+            return (value === undefined || value === '') ? rest : { ...rest, new_value: value }
+        }, "[Modify data] Skipped tag value change — invalid collection index.")
+    }
+
+    const handleOnChangeTagValue = (event: ChangeEvent<HTMLInputElement>) => {
+        setTagNewValue(event.currentTarget.name, event.target.value)
+    }
+
+    /** Typed values are forced into the limits of the tag when leaving the field. */
+    const handleOnBlurTagValue = (tag: ITag, event: React.FocusEvent<HTMLInputElement>) => {
+        const text = event.currentTarget.value
+        if (text === '') return
+        const value = Number(text)
+        if (!Number.isFinite(value)) return
+        const constrained = constrainTagValue(tag, value)
+        if (constrained !== value) setTagNewValue(tag.id, String(constrained))
+    }
+
     const handleOnChangePercentage = (event: ChangeEvent<HTMLInputElement>) => {
-        if (currentCollIdx !== undefined && collections && currentCollIdx < collections.length) {
-            const dataIndex = collections[currentCollIdx].data.findIndex((d: IData) => d.id === event.currentTarget.name)
-            const updatedCollectionData = [...collections[currentCollIdx].data]
-            if (dataIndex >= 0) {
-                const old_value = updatedCollectionData[dataIndex].set_percentage
-                updatedCollectionData[dataIndex].set_percentage = (!old_value) ? true : false
-            } else {
-                updatedCollectionData.push({
-                    id: event.currentTarget.name,
-                    set_percentage: true
-                })
-            }
-            updateCollection({
-                ...collections[currentCollIdx],
-                data: updatedCollectionData
-            })
-        } else {
-            log.warn("[Modify data] Skipped percentage toggle — invalid collection index.");
-        }
+        updateTagData(event.currentTarget.name, (d: IData) => ({ ...d, set_percentage: !d.set_percentage }),
+            "[Modify data] Skipped percentage toggle — invalid collection index.")
     }
 
     const handleOnClickDeleteCollection = () => {
@@ -275,6 +276,31 @@ export const ModifyData: React.FC<Props> = ({ model, collections, deleteCollecti
     }, [context.height, context.width])
 
 
+    /** Text of the allowed values of a numeric tag ("0 – 100"); empty when it has no min nor max. */
+    const getAllowedRange = (tag: ITag): string => {
+        const hasMin = Number.isFinite(tag.min), hasMax = Number.isFinite(tag.max)
+        if (!hasMin && !hasMax) return ''
+        return `${hasMin ? tag.min : '-∞'} – ${hasMax ? tag.max : '∞'}`
+    }
+
+    // Tags whose interval points would be clamped, snapped or merged by their limits (same base values as the prediction)
+    const intervalAdjustments = useMemo(() => {
+        const col = (currentCollIdx !== undefined && collections && currentCollIdx < collections.length) ? collections[currentCollIdx] : undefined
+        if (!col || !hasInterval) return []
+        const hasNewValues = col.data.some((d: IData) => d.new_value !== undefined && d.new_value.trim() !== '')
+        const newData = hasNewValues ? newDataToObject(col.data, hasInterval, model?.numberOfValues, tags) : undefined
+        const points = getValuesFromInterval(col.interval)
+        const adjustments: Array<{ tag: ITag, count: number }> = []
+        for (const d of col.data.filter((x: IData) => x.set_percentage)) {
+            const tag = tags.find((t) => t.id === d.id)
+            if (!tag || !hasNumericConstraints(tag)) continue
+            const baseValues = (newData) ? (newData[d.id] ?? []) : (d.raw_values ?? [])
+            const { adjustedCount } = getIntervalVariations(tag, baseValues, points, col.interval.type)
+            if (adjustedCount > 0) adjustments.push({ tag, count: adjustedCount })
+        }
+        return adjustments
+    }, [collections, currentCollIdx, hasInterval, tags, model?.numberOfValues])
+
     // HTML
     // -------------------------------------------------------------------------------------------------------------
 
@@ -282,13 +308,45 @@ export const ModifyData: React.FC<Props> = ({ model, collections, deleteCollecti
         const currentCol = (currentCollIdx !== undefined && collections && currentCollIdx < collections.length) ? collections[currentCollIdx] : CollectionDefault
         const findRes = currentCol.data.find((d) => d.id === tag.id)
         const data: IData = (findRes) ? findRes : { id: tag.id, set_percentage: false }
+        const binaryOptions = getBinaryOptions(tag)
+        const range = getAllowedRange(tag)
+        // Imported values that do not fit the tag are kept, only warned
+        const hasViolations = findConstraintViolations(tag, data.raw_values ?? []) > 0
+        const defaultText = (data.default_value !== undefined && isBinaryTag(tag)) ? getTagValueLabel(tag, data.default_value) : defaultIfUndefined(data.default_value, "")
+        const newValueDisabled = disabled || tag.readOnly || (hasInterval && data.set_percentage)
+
+        const newValueField = (binaryOptions)
+            ? <Select
+                width={NEW_VALUE_FIELD_WIDTH}
+                isClearable
+                placeholder=''
+                options={binaryOptions.map((o) => ({ value: o.value, label: getTagValueLabel(tag, o.value) }))}
+                value={(data.new_value !== undefined && data.new_value !== '') ? Number(data.new_value) : null}
+                disabled={newValueDisabled}
+                onChange={(v) => setTagNewValue(tag.id, (v && v.value !== undefined) ? String(v.value) : undefined)} />
+            : <Input name={tag.id} width={NEW_VALUE_FIELD_WIDTH} required={data.default_value === undefined} value={defaultIfUndefined(data.new_value, "")} disabled={newValueDisabled} type='number' lang='en'
+                min={tag.min} max={tag.max} step={hasNumericConstraints(tag) ? (getEffectiveValueStep(tag) ?? 'any') : undefined}
+                title={range ? msgs.allowedRange.replace('{range}', range) : undefined} placeholder={range}
+                onChange={handleOnChangeTagValue} onBlur={(e) => handleOnBlurTagValue(tag, e)} />
+
+        const intervalCheckbox = <Checkbox name={tag.id} value={!!data.set_percentage && !binaryOptions} disabled={!hasInterval || disabled || tag.readOnly || !!binaryOptions} onChange={handleOnChangePercentage} />
+
         return <div className='col-6 col-md-6 col-lg-6 col-xl-4'>
-            <TagHeader tag={tag} isMissingData={data.default_value === undefined && data.new_value === undefined && currentCollIdx !== undefined} />
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: theme.spacing(0.5) }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                    <TagHeader tag={tag} isMissingData={data.default_value === undefined && data.new_value === undefined && currentCollIdx !== undefined} />
+                </div>
+                {hasViolations && <Tooltip content={msgs.importedViolations} placement='top'>
+                    <span><Icon name='exclamation-triangle' size='sm' color={theme.colors.warning.text} /></span>
+                </Tooltip>}
+            </div>
             <Field>
                 <HorizontalGroup>
-                    <Input width={8} value={defaultIfUndefined(data.default_value, "")} disabled type='text' />
-                    <Input name={tag.id} required={data.default_value === undefined} value={defaultIfUndefined(data.new_value, "")} disabled={disabled || tag.readOnly || (hasInterval && data.set_percentage)} type='number' lang='en' onChange={handleOnChangeTagValue} />
-                    <Checkbox name={tag.id} value={data.set_percentage} disabled={!hasInterval || disabled || tag.readOnly} onChange={handleOnChangePercentage} />
+                    <Input width={8} value={defaultText} disabled type='text' />
+                    {newValueField}
+                    {binaryOptions
+                        ? <Tooltip content={msgs.intervalNotForBinary} placement='top'><span>{intervalCheckbox}</span></Tooltip>
+                        : intervalCheckbox}
                 </HorizontalGroup>
             </Field>
         </div>
@@ -367,6 +425,8 @@ export const ModifyData: React.FC<Props> = ({ model, collections, deleteCollecti
                                     </ButtonGroup>
                                 </Field>
                             </div>
+                            {intervalAdjustments.map(({ tag, count }) => <Alert key={tag.id} severity='warning' topSpacing={0}
+                                title={msgs.intervalAdjusted.replace('{count}', String(count)).replace('{tag}', () => getTagLabel(tag)).replace('{range}', getAllowedRange(tag))} />)}
                         </div>
                     </div>
                 </div>

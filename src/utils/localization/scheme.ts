@@ -45,6 +45,14 @@ export interface IPanel {
         tooltipInterval: string
         alertCollectionDeleted: string
         delete: string
+        /** Tooltip of the warning icon of a tag whose imported values do not fit its limits or binary options */
+        importedViolations: string
+        /** Warning under the interval; {count} points, {tag} tag id, {range} allowed values */
+        intervalAdjusted: string
+        /** Tooltip of the disabled interval checkbox of binary tags */
+        intervalNotForBinary: string
+        /** Tooltip of the new value input of a numeric tag with limits; {range} allowed values */
+        allowedRange: string
     }
     _step4: {
         predict: string
@@ -105,6 +113,9 @@ export interface IPanel {
         modifierValueRequired: string
         modifierDivisionByZero: string
         modifierInvalidRange: string
+        modifierNoPointsInRange: string
+        modifierRangeModePoints: string
+        modifierRangeModeDates: string
         modifierFailed: string
         modifiersApplied: string
         noModifiers: string
@@ -235,9 +246,9 @@ export interface IEditors {
     binaryValueB: string
     binaryLabelA: string
     binaryLabelB: string
-    constraintsTimeSeriesOnly: string
     minGreaterOrEqualMax: string
     valueStepMustBePositive: string
+    valueStepNeedsMinMax: string
     binaryValuesMustDiffer: string
     mustBeNumber: string
 }

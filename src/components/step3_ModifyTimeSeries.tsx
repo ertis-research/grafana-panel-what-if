@@ -1,14 +1,14 @@
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type uPlot from 'uplot'
-import { AppEvents, colorManipulator, dateTimeFormat, SelectableValue } from '@grafana/data'
+import { AppEvents, colorManipulator, DateTime, dateTime, dateTimeFormat, SelectableValue } from '@grafana/data'
 import { getAppEvents, locationService } from '@grafana/runtime'
 import { AxisPlacement, GraphDrawStyle, LineInterpolation, ScaleDirection, ScaleOrientation, VisibilityMode } from '@grafana/schema'
-import { Alert, Badge, Button, ConfirmModal, CustomScrollbar, Field, Icon, IconButton, Input, Modal, RadioButtonGroup, Select, Tooltip, UPlotChart, UPlotConfigBuilder, useTheme2 } from '@grafana/ui'
-import { Context, collectionsToSelect, constrainTagValue, findConstraintViolations, futureDate, getBinaryOptions, getTagDescription, getTagLabel, getTagValueLabel, isBinaryTag, round } from 'utils/utils'
+import { Alert, Badge, Button, ConfirmModal, CustomScrollbar, DateTimePicker, Field, Icon, IconButton, Input, Modal, RadioButtonGroup, Select, Tooltip, UPlotChart, UPlotConfigBuilder, useTheme2 } from '@grafana/ui'
+import { Context, collectionsToSelect, constrainTagValue, findConstraintViolations, futureDate, getBinaryOptions, getEffectiveValueStep, getTagDescription, getTagLabel, getTagValueLabel, isBinaryTag, round } from 'utils/utils'
 import { Calc, IData, IDataCollection, IModel, ISelect, ISeriesModifier, ITag, SeriesModifierOperation, SeriesPointState } from 'utils/types'
 import { Steps } from 'utils/constants'
 import { saveVariableValue } from 'utils/datasources/grafana'
-import { appendSeriesModifier, countClampedPoints, countModifiedPoints, getEffectiveSeries, getModifiedSeries, getModifierSample, getPointStates, hasLineModifications, SeriesModifierError } from 'utils/datasources/timeSeries'
+import { appendSeriesModifier, countClampedPoints, countModifiedPoints, countTimestampsInRange, getEffectiveSeries, getModifiedSeries, getModifierSample, getPointStates, hasLineModifications, SeriesModifierError } from 'utils/datasources/timeSeries'
 import log from 'utils/logger'
 import { CHART_AREA_MIN_HEIGHT_PX, getChartAreaStyle, PANEL_SECTION_BOTTOM_GAP_PX, useElementSize, usePanelSectionSizing } from 'utils/useElementSize'
 import { CHART_TIME_ZONE, ChartTooltip, formatChartTime, formatNumber, HoverEntry, LegendEntry, timeAxisConfig, useChartTooltip, useXZoom, ZoomControls } from 'components/timeSeriesChartCommon'
@@ -136,6 +136,10 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
     const [modifierValueText, setModifierValueText] = useState('')
     const [modifierFromIdx, setModifierFromIdx] = useState(0)
     const [modifierToIdx, setModifierToIdx] = useState(0)
+    // Range of the modifier: between two points of the series, or between two free dates (every point inside, ends included)
+    const [modifierRangeMode, setModifierRangeMode] = useState<'points' | 'dates'>('dates')
+    const [modifierFromDate, setModifierFromDate] = useState<DateTime>(() => dateTime())
+    const [modifierToDate, setModifierToDate] = useState<DateTime>(() => dateTime())
     const [modifierError, setModifierError] = useState<string | undefined>()
     // Operation chosen in the dialog of a binary tag (numeric tags use `modifierOperation` and the value text)
     const [binaryChoice, setBinaryChoice] = useState<BinaryModifierChoice>('setA')
@@ -285,6 +289,9 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
         setModifierValueText('')
         setModifierFromIdx(0)
         setModifierToIdx(Math.max(0, (timestamps?.length ?? 1) - 1))
+        setModifierRangeMode('dates')
+        setModifierFromDate(dateTime(timestamps?.[0]))
+        setModifierToDate(dateTime(timestamps?.[timestamps.length - 1]))
         setModifierError(undefined)
         setModifierOpen(true)
     }
@@ -294,6 +301,25 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
         if (!activeBinaryOptions) return { operation: modifierOperation, value: Number(modifierValueText) }
         if (binaryChoice === 'invert') return { operation: 'invert', value: 0 }
         return { operation: 'set', value: activeBinaryOptions[binaryChoice === 'setA' ? 0 : 1].value }
+    }
+
+    /**
+     * Range (epoch ms, both ends included) and number of series points the modifier form would affect.
+     * Undefined while the form has no usable range (no timestamps, reversed range or, in dates mode, no points between the dates).
+     */
+    const getModifierRange = (): { fromTime: number, toTime: number, count: number } | undefined => {
+        if (!timestamps || timestamps.length === 0) return undefined
+        if (modifierRangeMode === 'points') {
+            const fromTime = timestamps[modifierFromIdx]
+            const toTime = timestamps[modifierToIdx]
+            if (fromTime === undefined || toTime === undefined || modifierFromIdx > modifierToIdx) return undefined
+            return { fromTime, toTime, count: modifierToIdx - modifierFromIdx + 1 }
+        }
+        const fromTime = modifierFromDate.valueOf()
+        const toTime = modifierToDate.valueOf()
+        if (!Number.isFinite(fromTime) || !Number.isFinite(toTime) || fromTime > toTime) return undefined
+        const count = countTimestampsInRange(timestamps, fromTime, toTime)
+        return count > 0 ? { fromTime, toTime, count } : undefined
     }
 
     /** Localized text of the validation errors caused by the tag constraints. */
@@ -307,13 +333,14 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
 
     /** Appends the modifier of the form to the active line; the dialog stays open to show the updated list. */
     const applyModifier = () => {
-        if (!activeLine || !timestamps || modifierFromIdx >= timestamps.length || modifierToIdx >= timestamps.length) return
+        const range = getModifierRange()
+        if (!activeLine || !timestamps || !range) return
         try {
             const modifier: ISeriesModifier = {
                 id: newModifierId(),
                 ...getModifierInput(),
-                fromTime: timestamps[modifierFromIdx],
-                toTime: timestamps[modifierToIdx]
+                fromTime: range.fromTime,
+                toTime: range.toTime
             }
             commitLineModifiers(activeLine.tag.id, appendSeriesModifier(activeLine.data, timestamps, modifier, activeLine.tag))
             log.info('[applyModifier] Modifier added:', { line: activeLine.tag.id, operation: modifier.operation, from: modifier.fromTime, to: modifier.toTime })
@@ -753,7 +780,7 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
                                                 }} />
                                         </div>
                                     })()
-                                    : <Input type='number' step={activeLine.tag.valueStep ?? 'any'} min={getNumericLimits(activeLine.tag).min} max={getNumericLimits(activeLine.tag).max} disabled={!canEdit}
+                                    : <Input type='number' step={getEffectiveValueStep(activeLine.tag) ?? 'any'} min={getNumericLimits(activeLine.tag).min} max={getNumericLimits(activeLine.tag).max} disabled={!canEdit}
                                     key={`${activeLine.tag.id}:${i}:${isModified ? modified : ''}`}
                                     autoFocus={isPending}
                                     defaultValue={isModified ? (modified as number) : ''} placeholder={formatNumber(original)}
@@ -804,12 +831,20 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
         { value: 'set', label: tsMsgs.modifierSet }
     ]
     const timeOptions: Array<SelectableValue<number>> = (timestamps ?? []).map((t, i) => ({ label: dateTimeFormat(t), value: i }))
+    const rangeModeOptions: Array<SelectableValue<'points' | 'dates'>> = [
+        { value: 'dates', label: tsMsgs.modifierRangeModeDates },
+        { value: 'points', label: tsMsgs.modifierRangeModePoints }
+    ]
     const modifierValue = Number(modifierValueText)
     const modifierInput = getModifierInput()
     const modifierValueError = activeBinaryOptions ? undefined : modifierValueText.trim() === '' || !Number.isFinite(modifierValue)
         ? tsMsgs.modifierValueRequired
         : (modifierOperation === Calc.div && modifierValue === 0 ? tsMsgs.modifierDivisionByZero : undefined)
-    const modifierRangeError = modifierFromIdx > modifierToIdx ? tsMsgs.modifierInvalidRange : undefined
+    const modifierRange = getModifierRange()
+    const modifierReversed = modifierRangeMode === 'points' ? modifierFromIdx > modifierToIdx : modifierFromDate.valueOf() > modifierToDate.valueOf()
+    const modifierRangeError = modifierReversed
+        ? tsMsgs.modifierInvalidRange
+        : (!modifierRange && modifierRangeMode === 'dates' ? tsMsgs.modifierNoPointsInRange : undefined)
     const modifierValid = !modifierValueError && !modifierRangeError
     const appliedModifiers: ISeriesModifier[] = activeLine?.data.modifiers ?? []
 
@@ -825,11 +860,11 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
             + (sample.hiddenByOverride ? ' ' + tsMsgs.modifierSampleHidden : '')
     }
 
-    const candidateModifier: ISeriesModifier | undefined = (modifierValid && timestamps && timestamps[modifierFromIdx] !== undefined && timestamps[modifierToIdx] !== undefined)
-        ? { id: 'preview', ...modifierInput, fromTime: timestamps[modifierFromIdx], toTime: timestamps[modifierToIdx] }
+    const candidateModifier: ISeriesModifier | undefined = (modifierValid && modifierRange)
+        ? { id: 'preview', ...modifierInput, fromTime: modifierRange.fromTime, toTime: modifierRange.toTime }
         : undefined
     const modifierPreview = candidateModifier
-        ? tsMsgs.modifierPreview.replace('{operation}', formatModifierSymbol(modifierInput.operation, modifierInput.value, activeLine?.tag)).replace('{count}', String(modifierToIdx - modifierFromIdx + 1)).replace('{line}', () => activeLineLabel)
+        ? tsMsgs.modifierPreview.replace('{operation}', formatModifierSymbol(modifierInput.operation, modifierInput.value, activeLine?.tag)).replace('{count}', String(modifierRange?.count ?? 0)).replace('{line}', () => activeLineLabel)
         : undefined
     // Points the new modifier would push into the tag limits (clamped / snapped): shown as a warning before applying it
     const clampedCount = (candidateModifier && activeLine && timestamps)
@@ -967,18 +1002,25 @@ export const ModifyTimeSeries: React.FC<Props> = ({ model, collections, currentC
                     : <Select options={modifierOperationOptions} value={modifierOperation} onChange={(v) => { if (v.value !== undefined) setModifierOperation(v.value) }} />}
             </Field>
             {!activeBinaryOptions && <Field label={tsMsgs.modifierValue} invalid={modifierValueText !== '' && !!modifierValueError} error={modifierValueError}>
-                <Input type='number' step={modifierOperation === 'set' ? (activeLine?.tag.valueStep ?? 'any') : 'any'} autoFocus value={modifierValueText} onChange={(e) => setModifierValueText(e.currentTarget.value)}
+                <Input type='number' step={modifierOperation === 'set' ? (getEffectiveValueStep(activeLine?.tag) ?? 'any') : 'any'} autoFocus value={modifierValueText} onChange={(e) => setModifierValueText(e.currentTarget.value)}
                     onKeyDown={(e) => { if (e.key === 'Enter' && modifierValid) applyModifier() }} />
             </Field>}
+            <div style={{ marginBottom: '8px' }}>
+                <RadioButtonGroup size='sm' options={rangeModeOptions} value={modifierRangeMode} onChange={setModifierRangeMode} />
+            </div>
             <div style={{ display: 'flex', gap: '12px' }}>
                 <div style={{ flex: 1 }}>
                     <Field label={tsMsgs.modifierFrom} invalid={!!modifierRangeError} error={modifierRangeError}>
-                        <Select options={timeOptions} value={modifierFromIdx} onChange={(v) => { if (v.value !== undefined) setModifierFromIdx(v.value) }} />
+                        {modifierRangeMode === 'points'
+                            ? <Select options={timeOptions} value={modifierFromIdx} onChange={(v) => { if (v.value !== undefined) setModifierFromIdx(v.value) }} />
+                            : <DateTimePicker date={modifierFromDate} showSeconds onChange={(d) => { if (d) setModifierFromDate(d) }} />}
                     </Field>
                 </div>
                 <div style={{ flex: 1 }}>
                     <Field label={tsMsgs.modifierTo}>
-                        <Select options={timeOptions} value={modifierToIdx} onChange={(v) => { if (v.value !== undefined) setModifierToIdx(v.value) }} />
+                        {modifierRangeMode === 'points'
+                            ? <Select options={timeOptions} value={modifierToIdx} onChange={(v) => { if (v.value !== undefined) setModifierToIdx(v.value) }} />
+                            : <DateTimePicker date={modifierToDate} showSeconds onChange={(d) => { if (d) setModifierToDate(d) }} />}
                     </Field>
                 </div>
             </div>

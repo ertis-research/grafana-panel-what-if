@@ -1,6 +1,6 @@
 import { dateTime } from '@grafana/data';
 import { ModelDefault } from 'utils/default';
-import { constrainTagValue, findConstraintViolations, getBinaryOptions, getLastImportableDate, getTagDescription, getTagLabel, getTagValueLabel, hasNumericConstraints, isBinaryTag, migrateTag, migrateTags, sanitizeTagConstraints } from 'utils/utils';
+import { constrainTagValue, constrainTagValues, findConstraintViolations, getBinaryOptions, getLastImportableDate, getTagDescription, getTagLabel, getTagValueLabel, hasNumericConstraints, isBinaryTag, migrateTag, migrateTags, sanitizeTagConstraints } from 'utils/utils';
 import { IModel, ITag, TagValueType } from 'utils/types';
 
 const buildModel = (overrides: Partial<IModel> = {}): IModel => ({ ...ModelDefault, ...overrides });
@@ -121,8 +121,12 @@ describe('tag value constraints', () => {
 
   it('constrains numeric values: clamp, step from min or 0, no noise', () => {
     expect(constrainTagValue({ id: 'x', min: 0, max: 10 }, 12)).toBe(10);
-    expect(constrainTagValue({ id: 'x', min: 1, valueStep: 2 }, 4.2)).toBe(5);
-    expect(constrainTagValue({ id: 'x', valueStep: 0.1 }, 0.30000000000000004)).toBe(0.3);
+    expect(constrainTagValue({ id: 'x', min: 1, max: 9, valueStep: 2 }, 4.2)).toBe(5);
+    expect(constrainTagValue({ id: 'x', min: 0, max: 1, valueStep: 0.1 }, 0.30000000000000004)).toBe(0.3);
+    // The increment is ignored without both limits
+    expect(constrainTagValue({ id: 'x', valueStep: 0.1 }, 0.34)).toBe(0.34);
+    expect(constrainTagValue({ id: 'x', min: 1, valueStep: 2 }, 4.2)).toBe(4.2);
+    expect(hasNumericConstraints({ id: 'x', valueStep: 2 })).toBe(false);
     expect(constrainTagValue({ id: 'x', min: 0, max: 10, valueStep: 3 }, 100)).toBe(9);
     expect(constrainTagValue({ id: 'x', min: 5, max: 1 }, 100)).toBe(100);
     expect(constrainTagValue({ id: 'x' }, 123.456)).toBe(123.456);
@@ -156,7 +160,31 @@ describe('tag value constraints', () => {
     expect(sanitizeTagConstraints({ id: 'x', min: 0, max: 5, valueStep: 1 })).toEqual({ id: 'x', min: 0, max: 5, valueStep: 1 });
   });
 
+  it('drops the increment unless both min and max are set', () => {
+    expect(sanitizeTagConstraints({ id: 'x', valueStep: 1 })).toEqual({ id: 'x' });
+    expect(sanitizeTagConstraints({ id: 'x', min: 0, valueStep: 1 })).toEqual({ id: 'x', min: 0 });
+    expect(sanitizeTagConstraints({ id: 'x', max: 5, valueStep: 1 })).toEqual({ id: 'x', max: 5 });
+    expect(sanitizeTagConstraints({ id: 'x', min: 5, max: 1, valueStep: 1 })).toEqual({ id: 'x' });
+  });
+
   it('migrateTag sanitizes and keeps the legacy name migration', () => {
     expect(migrateTag({ id: 'x', description: 'Legacy', valueStep: 0 })).toEqual({ id: 'x', name: 'Legacy' });
+  });
+});
+
+describe('constrainTagValues', () => {
+  it('applies the limits to each element', () => {
+    expect(constrainTagValues({ id: 'x', min: 0, max: 10 }, [-3, 4, 14])).toEqual([0, 4, 10]);
+    expect(constrainTagValues({ id: 'x', min: 0, max: 10, valueStep: 0.5 }, [1.1, 2.3])).toEqual([1, 2.5]);
+  });
+
+  it('keeps values of tags without constraints', () => {
+    expect(constrainTagValues({ id: 'x' }, [1.234, -5])).toEqual([1.234, -5]);
+    expect(constrainTagValues(undefined, [1, 2])).toEqual([1, 2]);
+  });
+
+  it('maps every element to its nearest binary value', () => {
+    const tag: ITag = { id: 'x', valueType: TagValueType.Binary, binaryOptions: [{ value: 0 }, { value: 1 }] };
+    expect(constrainTagValues(tag, [0.2, 0.9, 5])).toEqual([0, 1, 1]);
   });
 });

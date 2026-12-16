@@ -57,9 +57,14 @@ const getNumericLimits = (tag: ITag): { min?: number, max?: number, step?: numbe
     min = undefined
     max = undefined
   }
-  const step = tag.valueStep !== undefined && Number.isFinite(tag.valueStep) && tag.valueStep > 0 ? tag.valueStep : undefined
+  // The increment only applies over a bounded range (needs both effective limits)
+  const step = min !== undefined && max !== undefined && tag.valueStep !== undefined && Number.isFinite(tag.valueStep) && tag.valueStep > 0 ? tag.valueStep : undefined
   return { min, max, step }
 }
+
+/** Increment of a numeric tag when it is effective (valid and both min and max set), otherwise undefined. */
+export const getEffectiveValueStep = (tag?: ITag): number | undefined =>
+  (!tag || isBinaryTag(tag)) ? undefined : getNumericLimits(tag).step
 
 /** True when the tag is numeric and has any effective limit (min, max or valueStep). */
 export const hasNumericConstraints = (tag?: ITag): boolean => {
@@ -70,7 +75,7 @@ export const hasNumericConstraints = (tag?: ITag): boolean => {
 
 /**
  * Forces a value into what the tag allows: numeric tags are clamped to [min, max] and snapped to the grid
- * `min + k * valueStep` (anchored at 0 without min); binary tags take the nearest of their two values (tie: the first).
+ * `min + k * valueStep` (the increment is ignored unless both min and max are set); binary tags take the nearest of their two values (tie: the first).
  * Tags without constraints and non finite values are returned unchanged.
  */
 export const constrainTagValue = (tag: ITag | undefined, value: number): number => {
@@ -97,6 +102,10 @@ export const constrainTagValue = (tag: ITag | undefined, value: number): number 
   if ((max !== undefined && snapped > max) || (min !== undefined && snapped < min)) return result
   return snapped
 }
+
+/** Applies `constrainTagValue` to each element of a list (used for tags with several values per instant). */
+export const constrainTagValues = (tag: ITag | undefined, values: number[]): number[] =>
+  values.map((v) => constrainTagValue(tag, v))
 
 /** Number of finite values that `constrainTagValue` would change (out of range, off step or not a binary value). */
 export const findConstraintViolations = (tag: ITag | undefined, values: Array<number | null | undefined>): number =>
@@ -136,7 +145,9 @@ export const sanitizeTagConstraints = (tag: ITag): ITag => {
       if (validMax) result.max = max
     }
     if (valueStep !== undefined) {
-      if (Number.isFinite(valueStep) && valueStep > 0) result.valueStep = valueStep
+      // The increment is only meaningful over a bounded range, so it needs both effective limits
+      const hasRange = result.min !== undefined && result.max !== undefined
+      if (Number.isFinite(valueStep) && valueStep > 0 && hasRange) result.valueStep = valueStep
       else dropped.push('valueStep')
     }
     if (binaryOptions !== undefined) dropped.push('binaryOptions')

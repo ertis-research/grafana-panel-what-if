@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.1 (2026-12-16)
+
+- Value limits and binary tags now also apply to single instant (non time series) models.
+- Time series modifiers: the range can also be chosen with two dates (every point between them, both ends included).
+- The value increment of a tag now requires Min and Max (otherwise it is not saved).
+
 ## 1.8.0 (2026-12-15)
 
 - Optional value limits (min/max/value increment) and binary two-value tags for time series models.

@@ -132,21 +132,21 @@ export interface ITag {
   visible?: boolean
   /**
    * Kind of values the tag takes. Absent = `Numeric` without limits (original behaviour).
-   * Currently applied only to time series models.
+   * Applies to every model type. In tags with several values per instant (list tags) it applies to each element.
    */
   valueType?: TagValueType
-  /** Numeric only: minimum allowed value. Absent = no lower limit. Currently applied only to time series models. */
+  /** Numeric only: minimum allowed value. Absent = no lower limit. In list tags it applies to each element. */
   min?: number
-  /** Numeric only: maximum allowed value. Absent = no upper limit. Currently applied only to time series models. */
+  /** Numeric only: maximum allowed value. Absent = no upper limit. In list tags it applies to each element. */
   max?: number
   /**
-   * Numeric only: allowed increment. Values are snapped to `min + k * valueStep` (anchored at 0 when `min` is
-   * not set). Absent = any value. Currently applied only to time series models.
+   * Numeric only: allowed increment. Requires both `min` and `max` (otherwise it is ignored and not saved).
+   * Values are snapped to `min + k * valueStep`. Absent = any value. In list tags it applies to each element.
    */
   valueStep?: number
   /**
    * Binary only: the two (distinct) values the tag can take, e.g. `[{value: 0, label: 'Off'}, {value: 1, label: 'On'}]`.
-   * Currently applied only to time series models.
+   * In list tags every element takes the chosen value. Binary tags cannot be varied in an interval.
    */
   binaryOptions?: [IBinaryOption, IBinaryOption]
 }

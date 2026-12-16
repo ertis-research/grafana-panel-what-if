@@ -1,9 +1,9 @@
 import { PreprocessCodeDefault } from "../default";
-import { ConnectionType, IData, IDataCollection, IDataPred, IFormat, IInterval, IModel, IModelConnection, IResult, IResultByConnection, IScaler, IntervalTypeEnum } from "../types"
+import { ConnectionType, ITag, IData, IDataCollection, IDataPred, IFormat, IInterval, IModel, IModelConnection, IResult, IResultByConnection, IScaler, IntervalTypeEnum } from "../types"
 //import * as dfd from "danfojs"
 import { idDefault, idNew, varEachInput, varEachInputEnd, varEachTag, varEachTagEnd, varInput, varTag, variableOutput } from "../constants"
 import vm from 'vm'
-import { checkAbort, decimalCount, deepCopy, getMean, isTimeSeriesModel, round, transposeMatrix } from "../utils"
+import { checkAbort, constrainTagValue, constrainTagValues, decimalCount, deepCopy, getMean, hasNumericConstraints, isBinaryTag, isTimeSeriesModel, migrateTags, round, transposeMatrix } from "../utils"
 import { Buffer } from 'buffer'
 import log from "utils/logger";
 import { predictTimeSeriesCollection } from "./timeSeries";
@@ -34,7 +34,7 @@ export const predictAllCollections = async (model: IModel, allData: IDataCollect
 
 const predictData = async (model: IModel, dataCollection: IDataCollection, signal?: AbortSignal) => {
     log.info("[predictData] Starting data prediction for collection:", dataCollection.id);
-    let results: IResult[] = prepareData(dataCollection, model.numberOfValues)
+    let results: IResult[] = prepareData(dataCollection, model.numberOfValues, migrateTags(model.tags))
     return await prepareAndPredictResults(model, results, signal)
 }
 
@@ -165,7 +165,7 @@ export const prepareToPredict = async (model: IModel, results: IResult[], signal
 /* DATA TRANSFORMATION HELPERS */
 /* -------------------------------------------------- */
 
-const getValuesFromInterval = (interval: IInterval): number[] => {
+export const getValuesFromInterval = (interval: IInterval): number[] => {
     log.debug("[getValuesFromInterval] Calculating values from interval:", interval);
     if (interval.max === undefined || interval.min === undefined || interval.steps === undefined) {
         log.warn("[getValuesFromInterval] Incomplete interval definition, returning empty array")
@@ -201,23 +201,66 @@ export const getListValuesFromNew = (newValue: number, mean: number, rawValues: 
     return result;
 }
 
-const addResultsFromValues = (res: IResult[], rawData: IDataPred, values: number[], id: string, intervalType: IntervalTypeEnum) => {
-    log.debug("[addResultsFromValues] Adding results for variable:", id);
-    const mean: number = getMean(rawData[id])           // Cojo la media de todos los valores
-    for (let i = 0; i < values.length; i++) {
-        let p = values[i]
-        //let newData = deepCopy(rawData)                 // Hago una copia del array de valores
-        let new_value = -1
-        if (intervalType === IntervalTypeEnum.percentage) {      // A partir de la media saco cada nuevo valor considerado en el intervalo
+/** One point of an interval for a tag: the interval offset (percentage or units) and the tag values it produces. */
+export interface IIntervalVariation {
+    variation: number
+    values: number[]
+}
+
+/**
+ * Builds the values a tag takes at each point of an interval, from the values of the base scenario.
+ * Numeric limits of the tag (min, max, step) are applied to EACH element; points that end up with the same values
+ * are merged (only the first one is kept). Tags without limits are returned exactly as generated.
+ * `adjustedCount` is the number of points that were clamped/snapped or merged, so the UI can warn about it.
+ * Binary tags have no interval: an empty list is returned.
+ */
+export const getIntervalVariations = (tag: ITag | undefined, baseValues: number[], intervalValues: number[], intervalType: IntervalTypeEnum): { variations: IIntervalVariation[], adjustedCount: number } => {
+    if (isBinaryTag(tag)) return { variations: [], adjustedCount: 0 }
+
+    const mean: number = getMean(baseValues)   // Intervals are relative to the mean of the tag values
+    const constrained = hasNumericConstraints(tag)
+    const variations: IIntervalVariation[] = []
+    const seen = new Set<string>()
+    let adjustedCount = 0
+
+    for (const p of intervalValues) {
+        let newValue = -1
+        if (intervalType === IntervalTypeEnum.percentage) {
             const v = calculatePercentage(Math.abs(p), Math.abs(mean))
-            new_value = (p < 0) ? mean - v : mean + v
+            newValue = (p < 0) ? mean - v : mean + v
         } else {
-            new_value = mean + p
+            newValue = mean + p
         }
 
+        const rawValues = getListValuesFromNew(newValue, mean, baseValues)
+        if (!constrained) {
+            variations.push({ variation: p, values: rawValues })
+            continue
+        }
+
+        const values = constrainTagValues(tag, rawValues)
+        const changed = values.some((v, i) => v !== rawValues[i])
+        // Empty lists are not comparable (nothing to predict), so they are never merged
+        const key = JSON.stringify(values)
+        const duplicated = values.length > 0 && seen.has(key)
+        if (changed || duplicated) adjustedCount++
+        if (duplicated) continue
+        seen.add(key)
+        variations.push({ variation: p, values })
+    }
+
+    return { variations, adjustedCount }
+}
+
+const addResultsFromValues = (res: IResult[], rawData: IDataPred, values: number[], id: string, intervalType: IntervalTypeEnum, tag?: ITag) => {
+    log.debug("[addResultsFromValues] Adding results for variable:", id);
+    const { variations, adjustedCount } = getIntervalVariations(tag, rawData[id], values, intervalType)
+    if (adjustedCount > 0) log.debug(`[addResultsFromValues] ${adjustedCount} interval points of '${id}' were adjusted to its limits or merged`)
+
+    for (const { variation: p, values: newValues } of variations) {
         const newData: IDataPred = {
             ...rawData,
-            [id]: getListValuesFromNew(new_value, mean, rawData[id])
+            [id]: newValues
         };
 
         res.push({
@@ -229,7 +272,6 @@ const addResultsFromValues = (res: IResult[], rawData: IDataPred, values: number
             }
         })
     }
-    console.log("addResultsFromValues", res);
     log.debug("[addResultsFromValues] Generated", res.length, "results for variable:", id);
     return res
 }
@@ -245,28 +287,37 @@ const defaultDataToObject = (data: IData[]): IDataPred => {
 }
 
 
-export const newDataToObject = (data: IData[], hasInterval: boolean, numberOfElements = 1): IDataPred => {
+/**
+ * Converts the collection data into the values to predict, applying the user's new values.
+ * @param tags Tag configuration of the model. When given, the value limits / binary options of each tag are applied
+ * to the new value; in list tags (several raw values) the limits are applied to EACH element after the proportional
+ * scaling, and a binary tag sets every element to the chosen value.
+ */
+export const newDataToObject = (data: IData[], hasInterval: boolean, numberOfElements = 1, tags?: ITag[]): IDataPred => {
     log.debug("[newDataToObject] Converting new IData array to object");
     let res: IDataPred = {}
     for (let i = 0; i < data.length; i++) {
         const d: IData = data[i]
+        const tag = tags?.find((t) => t.id === d.id)
+        const binary = isBinaryTag(tag)
         let vals = (d.raw_values) ? d.raw_values : []
-        if (d.new_value !== undefined && !(hasInterval && d.set_percentage)) {
-            //vals = Array.from({ length: ((numberOfElements != undefined && numberOfElements > 0) ? numberOfElements : 1) }, () => Number(d.new_value))
-            if (vals.length > 0) {
-                vals = getListValuesFromNew(Number(d.new_value), getMean(vals), vals)
+        // Binary tags cannot be varied in an interval, so their typed value always applies
+        if (d.new_value !== undefined && !(hasInterval && d.set_percentage && !binary)) {
+            const newValue = constrainTagValue(tag, Number(d.new_value))
+            const length = (vals.length > 0) ? vals.length : ((numberOfElements !== undefined && numberOfElements > 0) ? numberOfElements : 1)
+            if (binary || vals.length === 0) {
+                vals = Array.from({ length }, () => newValue)
             } else {
-                vals = Array.from({ length: ((numberOfElements !== undefined && numberOfElements > 0) ? numberOfElements : 1) }, () => Number(d.new_value))
+                vals = constrainTagValues(tag, getListValuesFromNew(newValue, getMean(vals), vals))
             }
         }
         res[d.id] = vals
-        //res[d.id] = (isNew && !(hasInterval && d.set_percentage) && d.new_value != undefined) ? [Number(d.new_value)] : ((d.raw_values) ? d.raw_values : []) // Nunca deberia ser 0
     }
     log.debug("[newDataToObject] Conversion completed:", res);
     return res
 }
 
-const prepareData = (dataCollection: IDataCollection, numberOfValues?: number): IResult[] => {
+const prepareData = (dataCollection: IDataCollection, numberOfValues?: number, tags?: ITag[]): IResult[] => {
     log.info("[prepareData] Preparing base data from collection:", dataCollection.id);
 
     let res: IResult[] = []
@@ -286,7 +337,7 @@ const prepareData = (dataCollection: IDataCollection, numberOfValues?: number): 
 
     if (dataCollection.data.some((d: IData) => d.new_value !== undefined && d.new_value.trim() !== '')) {
         //const onlyNewData:number[] = dataCollection.data.map((d:IData) => (d.set_percentage == true || d.new_value == undefined) ? ((d.default_value) ? d.default_value : 0) : Number(d.new_value))
-        const onlyNewData: IDataPred = newDataToObject(dataCollection.data, hasInterval, numberOfValues)
+        const onlyNewData: IDataPred = newDataToObject(dataCollection.data, hasInterval, numberOfValues, tags)
         res.push({
             id: idNew,
             data: onlyNewData,
@@ -301,7 +352,7 @@ const prepareData = (dataCollection: IDataCollection, numberOfValues?: number): 
         const values: number[] = getValuesFromInterval(interval)
         const filterCol = dataCollection.data.filter((sData: IData) => sData.set_percentage)
         for (let i = 0; i < filterCol.length; i++) {
-            res = addResultsFromValues(res, baseData, values, filterCol[i].id, interval.type)
+            res = addResultsFromValues(res, baseData, values, filterCol[i].id, interval.type, tags?.find((t) => t.id === filterCol[i].id))
         }
     }
 

@@ -1,4 +1,4 @@
-import { Button, CodeEditor, RadioButtonGroup, Alert, Form, HorizontalGroup, InlineSwitch, FormAPI, InlineFieldRow, InlineField, Input, DeleteButton } from '@grafana/ui'
+import { Button, CodeEditor, RadioButtonGroup, FieldValidationMessage, Form, HorizontalGroup, InlineSwitch, FormAPI, InlineFieldRow, InlineField, Input, DeleteButton } from '@grafana/ui'
 import React, { ChangeEvent, useEffect, useState } from 'react'
 import { TagDefault } from 'utils/default'
 import { IBinaryOption, ITag, TagValueType } from 'utils/types'
@@ -12,8 +12,6 @@ interface Props {
     disabled: boolean
     /** Localized texts of the editors (labels of the name and description fields) */
     messages: IEditors
-    /** True for time series models: the only ones where the value constraints (limits, binary) apply for now */
-    isTimeSeries?: boolean
 }
 
 /** Binary options a tag gets when it is switched to binary without options. */
@@ -25,7 +23,7 @@ const numberToInputText = (value: number | undefined): string | number => (value
 /** Empty text removes the field (undefined); otherwise the parsed number (not finite stays visible as an error). */
 const inputTextToNumber = (text: string): number | undefined => text.trim() === '' ? undefined : Number(text)
 
-export const TagsForm = ({ currentTags, setCurrentTags, disabled = false, messages, isTimeSeries = false }: Props) => {
+export const TagsForm = ({ currentTags, setCurrentTags, disabled = false, messages }: Props) => {
 
     const [isTagsForm, setIsTagsForm] = useState<boolean>(true) // true = Form, false = JSON
 
@@ -87,15 +85,27 @@ export const TagsForm = ({ currentTags, setCurrentTags, disabled = false, messag
         { label: messages.valueTypeBinary, value: TagValueType.Binary }
     ]
 
-    /** Value type and constraints of a tag (time series models only). Invalid input stays visible with its error. */
+    /** Value type and constraints of a tag. Invalid input stays visible with its error. */
     const constraintsRows = (tag: ITag, idx: number) => {
         const isBinary = tag.valueType === TagValueType.Binary
         const isMissingNumber = (v: number | undefined) => v !== undefined && !Number.isFinite(v)
         const minMaxInvalid = !isBinary && Number.isFinite(tag.min) && Number.isFinite(tag.max) && (tag.min as number) >= (tag.max as number)
         const stepInvalid = !isBinary && tag.valueStep !== undefined && (!Number.isFinite(tag.valueStep) || tag.valueStep <= 0)
+        const stepNeedsRange = !isBinary && !stepInvalid && tag.valueStep !== undefined && !(Number.isFinite(tag.min) && Number.isFinite(tag.max))
+        const stepError = isMissingNumber(tag.valueStep) ? messages.mustBeNumber : stepNeedsRange ? messages.valueStepNeedsMinMax : messages.valueStepMustBePositive
         const options = tag.binaryOptions ?? DEFAULT_BINARY_OPTIONS
         const valuesEqual = isBinary && Number.isFinite(options[0].value) && options[0].value === options[1].value
-        const numberError = (v: number | undefined) => isMissingNumber(v) ? messages.mustBeNumber : undefined
+        // Errors are listed under the row instead of inside each field: an inline error widens its field and pushes the next ones
+        const numericErrors = isBinary ? [] : [
+            minMaxInvalid && messages.minGreaterOrEqualMax,
+            (isMissingNumber(tag.min) || isMissingNumber(tag.max)) && messages.mustBeNumber,
+            (stepInvalid || stepNeedsRange) && stepError
+        ]
+        const binaryErrors = !isBinary ? [] : [
+            options.some((o) => !Number.isFinite(o.value)) && messages.mustBeNumber,
+            valuesEqual && messages.binaryValuesMustDiffer
+        ]
+        const errors = [...new Set([...numericErrors, ...binaryErrors].filter((e): e is string => !!e))]
 
         return <>
             <InlineFieldRow style={{ width: '100%' }}>
@@ -105,22 +115,21 @@ export const TagsForm = ({ currentTags, setCurrentTags, disabled = false, messag
                 </InlineField>
             </InlineFieldRow>
             {!isBinary && <InlineFieldRow style={{ width: '100%' }}>
-                <InlineField label={messages.tagMin} labelWidth={10} disabled={disabled} invalid={minMaxInvalid || isMissingNumber(tag.min)} error={minMaxInvalid ? messages.minGreaterOrEqualMax : numberError(tag.min)}>
-                    <Input name='min' type='number' step='any' width={14} value={numberToInputText(tag.min)} disabled={disabled} onChange={(e: ChangeEvent<HTMLInputElement>) => handleOnChangeNumericConstraint(idx, 'min', e.currentTarget.value)} />
+                <InlineField label={messages.tagMin} labelWidth={10} disabled={disabled} invalid={minMaxInvalid || isMissingNumber(tag.min)}>
+                    <Input name='min' type='number' step='any' width={8} value={numberToInputText(tag.min)} disabled={disabled} onChange={(e: ChangeEvent<HTMLInputElement>) => handleOnChangeNumericConstraint(idx, 'min', e.currentTarget.value)} />
                 </InlineField>
-                <InlineField label={messages.tagMax} labelWidth={10} disabled={disabled} invalid={minMaxInvalid || isMissingNumber(tag.max)} error={numberError(tag.max)}>
-                    <Input name='max' type='number' step='any' width={14} value={numberToInputText(tag.max)} disabled={disabled} onChange={(e: ChangeEvent<HTMLInputElement>) => handleOnChangeNumericConstraint(idx, 'max', e.currentTarget.value)} />
+                <InlineField label={messages.tagMax} labelWidth={6} disabled={disabled} invalid={minMaxInvalid || isMissingNumber(tag.max)}>
+                    <Input name='max' type='number' step='any' width={8} value={numberToInputText(tag.max)} disabled={disabled} onChange={(e: ChangeEvent<HTMLInputElement>) => handleOnChangeNumericConstraint(idx, 'max', e.currentTarget.value)} />
                 </InlineField>
-                <InlineField label={messages.tagValueStep} labelWidth={10} disabled={disabled} invalid={stepInvalid} error={isMissingNumber(tag.valueStep) ? messages.mustBeNumber : messages.valueStepMustBePositive}>
-                    <Input name='valueStep' type='number' step='any' width={14} value={numberToInputText(tag.valueStep)} disabled={disabled} onChange={(e: ChangeEvent<HTMLInputElement>) => handleOnChangeNumericConstraint(idx, 'valueStep', e.currentTarget.value)} />
+                <InlineField label={messages.tagValueStep} labelWidth={10} disabled={disabled} invalid={stepInvalid || stepNeedsRange}>
+                    <Input name='valueStep' type='number' step='any' width={8} value={numberToInputText(tag.valueStep)} disabled={disabled} onChange={(e: ChangeEvent<HTMLInputElement>) => handleOnChangeNumericConstraint(idx, 'valueStep', e.currentTarget.value)} />
                 </InlineField>
             </InlineFieldRow>}
             {isBinary && ([0, 1] as const).map((optionIdx) => {
                 const option = options[optionIdx]
                 const valueInvalid = !Number.isFinite(option.value) || valuesEqual
                 return <InlineFieldRow key={optionIdx} style={{ width: '100%' }}>
-                    <InlineField label={optionIdx === 0 ? messages.binaryValueA : messages.binaryValueB} labelWidth={10} disabled={disabled} invalid={valueInvalid}
-                        error={!Number.isFinite(option.value) ? messages.mustBeNumber : messages.binaryValuesMustDiffer}>
+                    <InlineField label={optionIdx === 0 ? messages.binaryValueA : messages.binaryValueB} labelWidth={10} disabled={disabled} invalid={valueInvalid}>
                         <Input type='number' step='any' width={14} value={numberToInputText(option.value)} disabled={disabled} onChange={(e: ChangeEvent<HTMLInputElement>) => handleOnChangeBinaryOption(idx, optionIdx, 'value', e.currentTarget.value)} />
                     </InlineField>
                     <InlineField label={optionIdx === 0 ? messages.binaryLabelA : messages.binaryLabelB} labelWidth={10} grow disabled={disabled}>
@@ -128,6 +137,7 @@ export const TagsForm = ({ currentTags, setCurrentTags, disabled = false, messag
                     </InlineField>
                 </InlineFieldRow>
             })}
+            {errors.map((error) => <div key={error} style={{ marginBottom: '4px' }}><FieldValidationMessage>{error}</FieldValidationMessage></div>)}
         </>
     }
 
@@ -144,7 +154,6 @@ export const TagsForm = ({ currentTags, setCurrentTags, disabled = false, messag
     const tagsForm = <div>
         <Form id="tagsForm" onSubmit={handleOnClickAddTag} maxWidth="none">{({ register, errors, control }: FormAPI<any>) => {
             return (<div>
-                {isTimeSeries && <Alert severity='info' title={messages.constraintsTimeSeriesOnly} />}
                 {currentTags.map((tag: ITag, idx: number) => {
                     return <div style={{ width: '100%', display: 'flex' }}>
                         <b style={{ width: '20px', height: '30px', display: 'flex', alignItems: 'center' }}>{idx + 1}</b>
@@ -170,7 +179,7 @@ export const TagsForm = ({ currentTags, setCurrentTags, disabled = false, messag
                                     <Input name='description' value={tag.description} disabled={disabled} onChange={(e: ChangeEvent<HTMLInputElement>) => handleOnChangeTag(e, idx)} />
                                 </InlineField>
                             </InlineFieldRow>
-                            {isTimeSeries && constraintsRows(tag, idx)}
+                            {constraintsRows(tag, idx)}
                             <InlineFieldRow style={{ width: '100%', marginBottom: '10px' }}>
                             <InlineField label="Read only" labelWidth={10} disabled={disabled}>
                                     <InlineSwitch disabled={disabled} value={tag.readOnly} onChange={() => handleOnChangeReadOnly(idx)} />

@@ -46,7 +46,11 @@ export const messages_es: ILocalization = {
             tooltipShowCategory: "Si está activado, divide los tags por categorias y ordena cada una de ellas por prioridad. Desactivado muestra los tags ordenados por prioridad.",
             tooltipDeleteCurrentCollection: "Elimina la colección actual. Esta acción no puede deshacerse.",
             tooltipInterval: "Aplica un intervalo de valores a los tags seleccionados de forma individual para compararlos gráficamente. Este intervalo puede ser respecto a porcentajes o valores absolutos. Se debe indicar el valor mínimo y máximo, junto la cantidad necesaria para considerar el siguiente valor (paso) partiendo del mínimo hasta llegar al máximo. Los valores negativos están permitidos.",
-            alertCollectionDeleted: "Datos eliminados correctamente"
+            alertCollectionDeleted: "Datos eliminados correctamente",
+            importedViolations: "Algunos valores importados no encajan con los límites o valores configurados para este tag. Se mantienen tal cual, pero un valor nuevo se ajustará.",
+            intervalAdjusted: "{count} punto(s) del intervalo de {tag} se ajustan a sus valores permitidos ({range}); los puntos que acaban con el mismo valor se predicen una sola vez.",
+            intervalNotForBinary: "Los tags binarios no se pueden variar en un intervalo.",
+            allowedRange: "Valores permitidos: {range}"
         },
         _step4: {
             predict: "Predicir",
@@ -106,7 +110,10 @@ export const messages_es: ILocalization = {
             modifierValueRequired: "Introduce un valor numérico",
             modifierDivisionByZero: "No se permite dividir entre cero",
             modifierInvalidRange: "El tiempo de inicio no puede ser posterior al de fin",
-            modifierFailed: "No se pudo aplicar el modificador: ",
+            modifierNoPointsInRange: "No hay puntos entre estas fechas",
+            modifierRangeModePoints: "Puntos de la serie",
+            modifierRangeModeDates: "Fechas",
+            modifierFailed:"No se pudo aplicar el modificador: ",
             modifiersApplied: "Modificadores aplicados",
             noModifiers: "Esta línea aún no tiene modificadores aplicados.",
             modifierNew: "Añadir un modificador",
@@ -232,9 +239,9 @@ export const messages_es: ILocalization = {
         binaryValueB: "Valor B",
         binaryLabelA: "Texto A",
         binaryLabelB: "Texto B",
-        constraintsTimeSeriesOnly: "Los límites de valor y las etiquetas binarias solo se aplican por ahora a los modelos de series temporales.",
         minGreaterOrEqualMax: "El mínimo debe ser menor que el máximo",
         valueStepMustBePositive: "El incremento debe ser mayor que 0",
+        valueStepNeedsMinMax: "El incremento necesita Mín y Máx; de lo contrario no se guarda",
         binaryValuesMustDiffer: "El valor A y el valor B deben ser distintos",
         mustBeNumber: "Introduce un número válido"
     }

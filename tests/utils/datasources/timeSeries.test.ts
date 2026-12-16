@@ -8,6 +8,7 @@ import {
     buildTimeSeriesRequestBody,
     countClampedPoints,
     countModifiedPoints,
+    countTimestampsInRange,
     formatTimestamp,
     getEffectiveSeries,
     getModifiedSeries,
@@ -268,6 +269,19 @@ describe('series modifiers', () => {
         expect(getEffectiveSeries(line([modifier(Calc.mul, 2, 1, 2)]), ts)).toEqual([10, 40, 60, 40])
     });
 
+    it('counts the timestamps of a date range, both ends included', () => {
+        expect(countTimestampsInRange(ts, ts[1], ts[2])).toBe(2)
+        expect(countTimestampsInRange(ts, T0 + 1000, T0 + 2 * DAY + 1000)).toBe(2)
+        expect(countTimestampsInRange(ts, T0 + 1000, T0 + DAY - 1000)).toBe(0)
+        expect(countTimestampsInRange(ts, ts[2], ts[1])).toBe(0)
+    });
+
+    it('a date range that is not made of series timestamps only affects the points inside', () => {
+        const dates: ISeriesModifier = { id: 'd', operation: Calc.mul, value: 2, fromTime: T0 + DAY - 1000, toTime: T0 + 2 * DAY + 1000 }
+        expect(getEffectiveSeries(line([dates]), ts)).toEqual([10, 40, 60, 40])
+        expect(appendSeriesModifier(line(), ts, dates)).toHaveLength(1)
+    });
+
     it('chains modifiers in order', () => {
         const data = line([modifier(Calc.mul, 2), modifier(Calc.sum, 1, 1, 3), modifier('set', 0, 3, 3)])
         expect(getEffectiveSeries(data, ts)).toEqual([20, 41, 61, 0])
@@ -348,9 +362,9 @@ describe('tag value constraints in modifiers', () => {
     });
 
     it('anchors the step at min and avoids float noise', () => {
-        const tag: ITag = { id: 'T', min: 0.05, valueStep: 0.1 };
+        const tag: ITag = { id: 'T', min: 0.05, max: 10, valueStep: 0.1 };
         expect(getModifiedSeries(line([0, 0, 0, 0, 0], [mod('set', 0.3)]), ts5, tag)[0]).toBe(0.35);
-        const tag2: ITag = { id: 'T', valueStep: 0.1 };
+        const tag2: ITag = { id: 'T', min: 0, max: 10, valueStep: 0.1 };
         expect(getModifiedSeries(line([0.1, 0.1, 0.1, 0.1, 0.1], [mod(Calc.mul, 3)]), ts5, tag2)[0]).toBe(0.3);
     });
 

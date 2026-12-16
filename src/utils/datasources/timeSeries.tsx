@@ -72,7 +72,16 @@ const operateModifier = (operation: SeriesModifierOperation, value: number, base
     return Number.isFinite(result) ? Number(result.toPrecision(MODIFIER_PRECISION_DIGITS)) : result
 }
 
-const isInModifierRange = (modifier: ISeriesModifier, timestamp: number): boolean => timestamp >= modifier.fromTime && timestamp <= modifier.toTime
+const isTimestampInRange = (timestamp: number, fromTime: number, toTime: number): boolean => timestamp >= fromTime && timestamp <= toTime
+
+const isInModifierRange = (modifier: ISeriesModifier, timestamp: number): boolean => isTimestampInRange(timestamp, modifier.fromTime, modifier.toTime)
+
+/**
+ * Number of series timestamps inside [`fromTime`, `toTime`] (epoch ms), both ends included.
+ * The ends do not need to be timestamps of the series; a reversed range (`fromTime` > `toTime`) contains none.
+ */
+export const countTimestampsInRange = (timestamps: number[], fromTime: number, toTime: number): number =>
+    timestamps.reduce((count, timestamp) => count + (isTimestampInRange(timestamp, fromTime, toTime) ? 1 : 0), 0)
 
 /**
  * Validates a modifier before adding it to a line.

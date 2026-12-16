@@ -130,7 +130,8 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
         const extraCalcsData = selectedExtraCalcs?.map(option => option.value).filter(Boolean) as IExtraCalc[];
         const newModel = {
             ...currentModel,
-            tags: currentTags,
+            // On save, invalid constraints (e.g. an increment without Min and Max) are dropped; drafts keep the raw input
+            tags: asDraft ? currentTags : migrateTags(currentTags),
             connections: cleanConnections,
             queryId: selectedQuery?.value,
             queryRangeId: selectedQueryRange?.value,
@@ -546,7 +547,7 @@ export const ModelForm: React.FC<Props> = ({ model, updateFunction, deleteFuncti
         }}
         </Form>
         <ControlledCollapse label="Model input tags" collapsible isOpen={false} className={css({ color: useTheme2().colors.text.primary })}>
-            <TagsForm currentTags={currentTags} setCurrentTags={setCurrentTags} disabled={disabled} messages={editorMessages} isTimeSeries={isTimeSeries} />
+            <TagsForm currentTags={currentTags} setCurrentTags={setCurrentTags} disabled={disabled} messages={editorMessages} />
         </ControlledCollapse>
         <ControlledCollapse label="Pre-process of input data (optional)" collapsible isOpen={false} className={css({ color: useTheme2().colors.text.primary })}>
             <InlineField label='Scaler' labelWidth={12} disabled={disabled} grow>

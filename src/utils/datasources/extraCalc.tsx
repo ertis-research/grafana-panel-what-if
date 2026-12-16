@@ -1,7 +1,7 @@
 import { Calc, ConclusionRes, ExtraCalcFormat, IDataCollection, IDataPred, IECTagIter, IExtraCalc, IModel, IModelConnection, IResult, ITag, TypeDynamicField, WhenApplyEnum } from "utils/types"
 import { getListValuesFromNew, newDataToObject, predictResults, prepareAndPredictResults, prepareToPredict } from "./predictions"
 import vm from 'vm'
-import { checkAbort, dateToString, deepCopy, getMean } from "utils/utils"
+import { checkAbort, dateToString, deepCopy, getMean, migrateTags } from "utils/utils"
 import { dateTime, DateTime } from "@grafana/data"
 import log from "utils/logger"
 
@@ -224,7 +224,7 @@ export const extraCalcCollection = async (model: IModel, extraCalc: IExtraCalc, 
 
         // Step 1: Prepare the initial input data from the collection,
         // trimmed/padded to the model's expected input length.
-        let data: IDataPred = prepareInitialData(col, model.numberOfValues)
+        let data: IDataPred = prepareInitialData(col, model.numberOfValues, migrateTags(model.tags))
 
         // Step 2: Build the seed result using the mean of the target tag as the initial reference value.
         const iniResult: IResult = {
@@ -345,7 +345,7 @@ export const extraCalcCollection = async (model: IModel, extraCalc: IExtraCalc, 
     return col
 }
 
-const prepareInitialData = (dataCollection: IDataCollection, numberOfValues?: number): IDataPred => {
+const prepareInitialData = (dataCollection: IDataCollection, numberOfValues?: number, tags?: ITag[]): IDataPred => {
     const hasInterval = dataCollection.interval.max !== undefined && dataCollection.interval.min !== undefined && dataCollection.interval.steps !== undefined
-    return newDataToObject(dataCollection.data, hasInterval, numberOfValues)
+    return newDataToObject(dataCollection.data, hasInterval, numberOfValues, tags)
 }

@@ -46,7 +46,11 @@ export const messages_en: ILocalization = {
             tooltipShowCategory: "If enabled, it divides tags into categories and sorts each category by priority. Disabled shows the tags sorted by priority.",
             tooltipDeleteCurrentCollection: "Delete the current collection. This action cannot be undone.",
             tooltipInterval: "Applies a range of values to individually selected tags for graphical comparison. This range can be percentages or absolute values. The minimum and maximum value must be indicated, together with the amount needed to consider the next value (step) from the minimum to the maximum. Negative values are allowed.",
-            alertCollectionDeleted: "Data deleted successfully"
+            alertCollectionDeleted: "Data deleted successfully",
+            importedViolations: "Some imported values do not fit the limits or values configured for this tag. They are kept as they are, but a new value will be adjusted.",
+            intervalAdjusted: "{count} interval point(s) of {tag} are adjusted to its allowed values ({range}); points with the same resulting value are predicted only once.",
+            intervalNotForBinary: "Binary tags cannot be varied in an interval.",
+            allowedRange: "Allowed values: {range}"
         },
         _step4: {
             predict: "Predict",
@@ -106,7 +110,10 @@ export const messages_en: ILocalization = {
             modifierValueRequired: "Enter a numeric value",
             modifierDivisionByZero: "Division by zero is not allowed",
             modifierInvalidRange: "The start time must not be after the end time",
-            modifierFailed: "The modifier could not be applied: ",
+            modifierNoPointsInRange: "There are no points between these dates",
+            modifierRangeModePoints: "Series points",
+            modifierRangeModeDates: "Dates",
+            modifierFailed:"The modifier could not be applied: ",
             modifiersApplied: "Applied modifiers",
             noModifiers: "No modifiers applied to this line yet.",
             modifierNew: "Add a modifier",
@@ -232,9 +239,9 @@ export const messages_en: ILocalization = {
         binaryValueB: "Value B",
         binaryLabelA: "Label A",
         binaryLabelB: "Label B",
-        constraintsTimeSeriesOnly: "Value limits and binary tags currently apply only to time series models.",
         minGreaterOrEqualMax: "Min must be lower than Max",
         valueStepMustBePositive: "The increment must be greater than 0",
+        valueStepNeedsMinMax: "The increment needs Min and Max; otherwise it is not saved",
         binaryValuesMustDiffer: "Value A and Value B must be different",
         mustBeNumber: "Enter a valid number"
     }
